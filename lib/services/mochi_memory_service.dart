@@ -6,6 +6,8 @@ import 'package:http/http.dart' as http;
 
 import 'mochi_prompt_service.dart';
 import 'user_preferences_store.dart';
+import 'supabase_service.dart';
+
 
 class MochiMemoryService {
   MochiMemoryService._();
@@ -51,7 +53,116 @@ class MochiMemoryService {
     await UserPreferencesStore.setInt(_lastSummaryCountKey, messages.length);
   }
 
+  /// Analyzes the conversation transcript and updates user character traits,
+  /// hobbies, likes, dislikes, and behavioral patterns in Supabase and local store.
+  Future<void> analyzeAndUpdateUserInsights({
+    required List<MochiChatTurn> messages,
+  }) async {
+    if (messages.length < 2) return;
+
+    await ensureLoaded();
+    await MochiPromptService.instance.ensureLoaded();
+
+    final currentInsights =
+        await UserPreferencesStore.getMochiUserInsightsMap() ?? {};
+    final transcript = messages
+        .where((m) => m.text.trim().isNotEmpty)
+        .map((m) => '${m.isUser ? 'User' : 'Mochi'}: ${m.text.trim()}')
+        .join('\n');
+
+    if (transcript.trim().isEmpty) return;
+
+    final config = MochiPromptService.instance.config;
+    const systemPrompt = '''
+You are an expert psychological profile analyzer for Mochi.
+Analyze the user's behavior, character traits, hobbies, likes, dislikes, habits, and emotional tendencies from this conversation.
+Merge new observations with existing profile insights cleanly.
+
+Output ONLY valid JSON in this exact structure:
+{
+  "character_traits": "e.g. empathetic, hard-working, prone to late-night overthinking, resilient",
+  "hobbies": "e.g. coding, badminton, listening to music, coffee brewing",
+  "likes": "e.g. Alfaham mandi, Oreo cookies, quiet evenings, clean code",
+  "dislikes": "e.g. 4:59 PM Slack messages, micromanagement, cold coffee",
+  "behavioral_summary": "e.g. Tends to vent about workload before finding clarity; values honest feedback."
+}
+''';
+
+    final userContent = '''
+EXISTING PROFILE INSIGHTS:
+${jsonEncode(currentInsights)}
+
+RECENT CONVERSATION TRANSCRIPT:
+$transcript
+''';
+
+    final url = Uri.parse(
+      'https://generativelanguage.googleapis.com/v1beta/models/${config.model}:generateContent?key=$_geminiApiKey',
+    );
+
+    final payload = {
+      'system_instruction': {
+        'parts': [
+          {'text': systemPrompt},
+        ],
+      },
+      'contents': [
+        {
+          'role': 'user',
+          'parts': [
+            {'text': userContent},
+          ],
+        },
+      ],
+      'generationConfig': {
+        'temperature': 0.2,
+        'maxOutputTokens': 350,
+        'responseMimeType': 'application/json',
+      },
+    };
+
+    try {
+      final response = await http.post(
+        url,
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode(payload),
+      );
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body) as Map<String, dynamic>;
+        final text =
+            data['candidates']?[0]?['content']?['parts']?[0]?['text'] as String?;
+        if (text != null && text.trim().isNotEmpty) {
+          final parsed = jsonDecode(text.trim()) as Map<String, dynamic>;
+          final traits = (parsed['character_traits'] ?? '').toString().trim();
+          final hobbies = (parsed['hobbies'] ?? '').toString().trim();
+          final likes = (parsed['likes'] ?? '').toString().trim();
+          final dislikes = (parsed['dislikes'] ?? '').toString().trim();
+          final behavioral =
+              (parsed['behavioral_summary'] ?? '').toString().trim();
+
+          await UserPreferencesStore.saveMochiUserInsights(
+            characterTraits: traits,
+            hobbies: hobbies,
+            likes: likes,
+            dislikes: dislikes,
+            behavioralSummary: behavioral,
+          );
+
+          await SupabaseService.instance.saveMochiUserInsights(
+            characterTraits: traits,
+            hobbies: hobbies,
+            likes: likes,
+            dislikes: dislikes,
+            behavioralSummary: behavioral,
+          );
+        }
+      }
+    } catch (_) {}
+  }
+
   Future<String?> _requestSummary(List<MochiChatTurn> messages) async {
+
     if (_summarizerPrompt == null) return null;
 
     final config = MochiPromptService.instance.config;

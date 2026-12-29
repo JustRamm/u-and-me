@@ -11,6 +11,12 @@ import 'chat_settings_screen.dart';
 import '../../services/offline_sync_service.dart';
 import '../../theme/app_theme.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:audioplayers/audioplayers.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:record/record.dart';
 
 class DirectChatScreen extends StatefulWidget {
   final Map<String, dynamic> teammate;
@@ -21,16 +27,27 @@ class DirectChatScreen extends StatefulWidget {
   State<DirectChatScreen> createState() => _DirectChatScreenState();
 }
 
-class _DirectChatScreenState extends State<DirectChatScreen> {
+class _DirectChatScreenState extends State<DirectChatScreen>
+    with WidgetsBindingObserver {
   final TextEditingController _messageController = TextEditingController();
+  final ScrollController _scrollController = ScrollController();
+  final FocusNode _messageFocusNode = FocusNode();
   final List<Map<String, dynamic>> _messages = [];
+
+  // Reply functionality state
+  Map<String, dynamic>? _replyingToMessage;
 
   // Currently staged attachment preview before sending
   Map<String, dynamic>? _stagedAttachment;
   bool _isPlayingVoice = false;
+  String? _playingVoiceKey;
   bool _isRecordingVoice = false;
   int _recordingSeconds = 0;
   Timer? _recordingTimer;
+  final AudioRecorder _audioRecorder = AudioRecorder();
+  final AudioPlayer _voicePlayer = AudioPlayer();
+  String? _currentRecordingPath;
+  StreamSubscription<void>? _voiceCompleteSub;
   final bool _isTeammateTyping = false;
   bool _isPartnerClockedIn = false;
   String? _partnerAvatarUrl;
@@ -39,14 +56,19 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
   bool _isMuted = false;
   bool _isBlocked = false;
 
-  void _toggleMute() {
-    final name = widget.teammate['name'] ?? 'Teammate';
-    setState(() => _isMuted = !_isMuted);
+  Future<void> _toggleMute() async {
+    final name = (widget.teammate['name'] ?? 'Teammate').toString();
+    final newMuted = !_isMuted;
+    setState(() => _isMuted = newMuted);
+    await SupabaseService.instance.setChatMuted(name, newMuted);
+    if (!mounted) return;
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          _isMuted ? 'Muted notifications for $name' : 'Unmuted notifications for $name',
+          _isMuted
+              ? 'Muted notifications for $name'
+              : 'Unmuted notifications for $name',
           style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w600),
         ),
         backgroundColor: const Color(0xFF2D3142),
@@ -65,36 +87,71 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
         backgroundColor: const Color(0xFF171B2B),
         title: Text(
           _isBlocked ? 'Unblock $name?' : 'Block $name?',
-          style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w800, color: Colors.white, fontSize: 18),
+          style: GoogleFonts.plusJakartaSans(
+            fontWeight: FontWeight.w800,
+            color: Colors.white,
+            fontSize: 18,
+          ),
         ),
         content: Text(
           _isBlocked
               ? 'You will be able to send and receive messages with $name again.'
               : 'They will not be able to message or call you on Happy Desk.',
-          style: GoogleFonts.plusJakartaSans(color: const Color(0xFF9CA3AF), fontSize: 14),
+          style: GoogleFonts.plusJakartaSans(
+            color: const Color(0xFF9CA3AF),
+            fontSize: 14,
+          ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: Text('Cancel', style: GoogleFonts.plusJakartaSans(color: Colors.white60, fontWeight: FontWeight.w700)),
+            child: Text(
+              'Cancel',
+              style: GoogleFonts.plusJakartaSans(
+                color: Colors.white60,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
-              backgroundColor: _isBlocked ? const Color(0xFF00C49A) : const Color(0xFFDC2626),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              backgroundColor: _isBlocked
+                  ? const Color(0xFF00C49A)
+                  : const Color(0xFFDC2626),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
             ),
-            onPressed: () {
+            onPressed: () async {
               Navigator.pop(ctx);
-              setState(() => _isBlocked = !_isBlocked);
+              final newBlocked = !_isBlocked;
+              setState(() => _isBlocked = newBlocked);
+              await SupabaseService.instance.setUserBlocked(
+                name.toString(),
+                newBlocked,
+              );
+              if (!mounted) return;
               ScaffoldMessenger.of(context).hideCurrentSnackBar();
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
-                  content: Text(_isBlocked ? '$name has been blocked' : '$name has been unblocked'),
-                  backgroundColor: _isBlocked ? const Color(0xFFDC2626) : const Color(0xFF00C49A),
+                  content: Text(
+                    _isBlocked
+                        ? '$name has been blocked'
+                        : '$name has been unblocked',
+                  ),
+                  backgroundColor: _isBlocked
+                      ? const Color(0xFFDC2626)
+                      : const Color(0xFF00C49A),
                 ),
               );
             },
-            child: Text(_isBlocked ? 'Unblock' : 'Block', style: GoogleFonts.plusJakartaSans(color: Colors.white, fontWeight: FontWeight.w800)),
+            child: Text(
+              _isBlocked ? 'Unblock' : 'Block',
+              style: GoogleFonts.plusJakartaSans(
+                color: Colors.white,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
           ),
         ],
       ),
@@ -110,29 +167,52 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
         backgroundColor: const Color(0xFF171B2B),
         title: Text(
           'Delete Chat?',
-          style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w800, color: Colors.white, fontSize: 18),
+          style: GoogleFonts.plusJakartaSans(
+            fontWeight: FontWeight.w800,
+            color: Colors.white,
+            fontSize: 18,
+          ),
         ),
         content: Text(
           'This will permanently delete all messages in your conversation with $name.',
-          style: GoogleFonts.plusJakartaSans(color: const Color(0xFF9CA3AF), fontSize: 14),
+          style: GoogleFonts.plusJakartaSans(
+            color: const Color(0xFF9CA3AF),
+            fontSize: 14,
+          ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: Text('Cancel', style: GoogleFonts.plusJakartaSans(color: Colors.white60, fontWeight: FontWeight.w700)),
+            child: Text(
+              'Cancel',
+              style: GoogleFonts.plusJakartaSans(
+                color: Colors.white60,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
               backgroundColor: const Color(0xFFDC2626),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
             ),
             onPressed: () async {
               Navigator.pop(ctx);
-              await SupabaseService.instance.deleteDirectMessageConversation(partnerName: name);
+              await SupabaseService.instance.deleteDirectMessageConversation(
+                partnerName: name,
+              );
               if (!mounted) return;
               Navigator.pop(context);
             },
-            child: Text('Delete', style: GoogleFonts.plusJakartaSans(color: Colors.white, fontWeight: FontWeight.w800)),
+            child: Text(
+              'Delete',
+              style: GoogleFonts.plusJakartaSans(
+                color: Colors.white,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
           ),
         ],
       ),
@@ -142,49 +222,141 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _messageFocusNode.addListener(_onFocusChange);
     SoundService.playMessageOpenSound();
+    _loadChatPreferences();
     _loadSupabaseMessages();
     _subscribeToMessages();
   }
 
+  Future<void> _loadChatPreferences() async {
+    final name = (widget.teammate['name'] ?? 'Teammate').toString();
+    final muted = await SupabaseService.instance.isChatMuted(name);
+    final blocked = await SupabaseService.instance.isUserBlocked(name);
+    if (mounted) {
+      setState(() {
+        _isMuted = muted;
+        _isBlocked = blocked;
+      });
+    }
+  }
+
+  void _onFocusChange() {
+    if (_messageFocusNode.hasFocus) {
+      _scrollToBottom(animate: true, delayMs: 150);
+    }
+  }
+
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    if (bottomInset > 0) {
+      _scrollToBottom(animate: true, delayMs: 100);
+    }
+  }
+
+  void _scrollToBottom({bool animate = true, int delayMs = 100}) {
+    Future.delayed(Duration(milliseconds: delayMs), () {
+      if (!mounted || !_scrollController.hasClients) return;
+      final maxScroll = _scrollController.position.maxScrollExtent;
+      if (animate) {
+        _scrollController.animateTo(
+          maxScroll,
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeOut,
+        );
+      } else {
+        _scrollController.jumpTo(maxScroll);
+      }
+    });
+  }
+
+  Map<String, dynamic> _parseMessageContent(String rawText) {
+    if (rawText.startsWith('[reply:')) {
+      final endIdx = rawText.indexOf(']\n');
+      if (endIdx != -1) {
+        final meta = rawText.substring(7, endIdx);
+        final firstColon = meta.indexOf(':');
+        if (firstColon != -1) {
+          final replySender = meta.substring(0, firstColon);
+          final replyQuoted = meta.substring(firstColon + 1);
+          final cleanText = rawText.substring(endIdx + 2);
+          return {
+            'text': cleanText,
+            'replyTo': {'sender': replySender, 'text': replyQuoted},
+          };
+        }
+      }
+    }
+    return {'text': rawText};
+  }
+
   void _subscribeToMessages() {
-    final partnerName = (widget.teammate['name'] ?? 'Teammate').toString().trim();
+    final partnerName = (widget.teammate['name'] ?? 'Teammate')
+        .toString()
+        .trim();
     _chatChannel = SupabaseService.instance.subscribeToDirectMessages(
       partnerName: partnerName,
       onNewMessage: (msgData) {
         if (!mounted) return;
         final sender = (msgData['sender_name'] as String? ?? '').trim();
-        final text = msgData['message'] ?? '';
+        final rawText = msgData['message'] ?? '';
+        final parsed = _parseMessageContent(rawText);
+        final text = parsed['text'] as String? ?? '';
         final isUser = sender.toLowerCase() != partnerName.toLowerCase();
 
         // Avoid adding duplicate messages if we already showed it locally when sending
-        final isDuplicate = _messages.any((m) =>
-            m['text'] == text &&
-            m['isUser'] == isUser &&
-            (m['time'] == 'Now' || m['time'] == (msgData['created_at'] != null ? msgData['created_at'].toString().split('T').last.substring(0, 5) : '')));
+        final isDuplicate = _messages.any(
+          (m) =>
+              m['text'] == text &&
+              m['isUser'] == isUser &&
+              (m['time'] == 'Now' ||
+                  m['time'] ==
+                      (msgData['created_at'] != null
+                          ? msgData['created_at']
+                                .toString()
+                                .split('T')
+                                .last
+                                .substring(0, 5)
+                          : '')),
+        );
 
         if (!isDuplicate) {
           setState(() {
             _messages.add({
               'text': text,
+              if (parsed['replyTo'] != null) 'replyTo': parsed['replyTo'],
               'isUser': isUser,
               'time': msgData['created_at'] != null
-                  ? msgData['created_at'].toString().split('T').last.substring(0, 5)
+                  ? msgData['created_at']
+                        .toString()
+                        .split('T')
+                        .last
+                        .substring(0, 5)
                   : 'Now',
               'status': msgData['is_read'] == true ? 'read' : 'delivered',
-              if (msgData['media_url'] != null) 'attachmentType': 'image',
-              if (msgData['media_url'] != null) 'attachmentUrl': msgData['media_url'],
+              ..._parseMediaAttachmentFields(
+                text,
+                msgData['media_url']?.toString(),
+              ),
             });
           });
+          _scrollToBottom(animate: true, delayMs: 50);
         } else {
           // Update status of our local message to delivered/read
           setState(() {
-            final idx = _messages.indexWhere((m) =>
-                m['text'] == text &&
-                m['isUser'] == isUser &&
-                m['status'] == 'sent');
+            final idx = _messages.indexWhere(
+              (m) =>
+                  m['text'] == text &&
+                  m['isUser'] == isUser &&
+                  m['status'] == 'sent',
+            );
             if (idx != -1) {
-              _messages[idx]['status'] = msgData['is_read'] == true ? 'read' : 'delivered';
+              _messages[idx]['status'] = msgData['is_read'] == true
+                  ? 'read'
+                  : 'delivered';
             }
           });
         }
@@ -218,7 +390,9 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
     if (dbMessages.isNotEmpty) {
       final filtered = dbMessages.where((m) {
         final sender = (m['sender_name'] as String? ?? '').trim().toLowerCase();
-        final receiver = (m['receiver_name'] as String? ?? '').trim().toLowerCase();
+        final receiver = (m['receiver_name'] as String? ?? '')
+            .trim()
+            .toLowerCase();
         return sender == cleanName || receiver == cleanName;
       }).toList();
 
@@ -227,24 +401,75 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
           _messages.clear();
           for (var m in filtered) {
             final isRead = m['is_read'] == true;
-            final sender = (m['sender_name'] as String? ?? '').trim().toLowerCase();
+            final sender = (m['sender_name'] as String? ?? '')
+                .trim()
+                .toLowerCase();
+            final rawText = m['message'] ?? '';
+            final parsed = _parseMessageContent(rawText);
+
             _messages.add({
-              'text': m['message'] ?? '',
+              'text': parsed['text'] ?? '',
+              if (parsed['replyTo'] != null) 'replyTo': parsed['replyTo'],
               'isUser': sender != cleanName,
-              'time': m['created_at'] != null ? m['created_at'].toString().split('T').last.substring(0, 5) : 'Now',
+              'time': m['created_at'] != null
+                  ? m['created_at'].toString().split('T').last.substring(0, 5)
+                  : 'Now',
               'status': isRead ? 'read' : 'delivered',
-              if (m['media_url'] != null) 'attachmentType': 'image',
-              if (m['media_url'] != null) 'attachmentUrl': m['media_url'],
+              ..._parseMediaAttachmentFields(
+                parsed['text'] ?? '',
+                m['media_url']?.toString(),
+              ),
             });
           }
         });
+        _scrollToBottom(animate: false, delayMs: 150);
       }
     }
   }
 
+  Map<String, dynamic> _parseMediaAttachmentFields(
+    String text,
+    String? mediaUrl,
+  ) {
+    if (mediaUrl == null || mediaUrl.isEmpty) {
+      if (text.startsWith('🎙 Voice Note')) {
+        final match = RegExp(r'\((\d+:\d+)\)').firstMatch(text);
+        return {
+          'attachmentType': 'voice',
+          'voiceDuration': match?.group(1) ?? '0:01',
+        };
+      }
+      return {};
+    }
+    final lower = mediaUrl.toLowerCase().split('?').first;
+    final isAudio =
+        text.startsWith('🎙 Voice Note') ||
+        lower.endsWith('.m4a') ||
+        lower.endsWith('.aac') ||
+        lower.endsWith('.mp3') ||
+        lower.endsWith('.wav') ||
+        lower.endsWith('.ogg');
+    if (isAudio) {
+      final match = RegExp(r'\((\d+:\d+)\)').firstMatch(text);
+      return {
+        'attachmentType': 'voice',
+        'attachmentUrl': mediaUrl,
+        'voiceDuration': match?.group(1) ?? '0:01',
+      };
+    }
+    return {'attachmentType': 'image', 'attachmentUrl': mediaUrl};
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _messageFocusNode.removeListener(_onFocusChange);
+    _messageFocusNode.dispose();
+    _scrollController.dispose();
     _recordingTimer?.cancel();
+    _voiceCompleteSub?.cancel();
+    _audioRecorder.dispose();
+    _voicePlayer.dispose();
     if (_chatChannel != null) {
       SupabaseService.instance.client.removeChannel(_chatChannel!);
     }
@@ -252,37 +477,114 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
     super.dispose();
   }
 
-  void _startVoiceRecording() {
+  Future<void> _startVoiceRecording() async {
     HapticFeedback.mediumImpact();
     SoundService.playClickSound();
-    setState(() {
-      _isRecordingVoice = true;
-      _recordingSeconds = 0;
-      _stagedAttachment = null;
-    });
-    _recordingTimer?.cancel();
-    _recordingTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+
+    final micStatus = await Permission.microphone.request();
+    if (!micStatus.isGranted) {
       if (mounted) {
-        setState(() {
-          _recordingSeconds++;
-        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Microphone permission is required to record voice notes.',
+            ),
+            backgroundColor: Color(0xFFDC2626),
+          ),
+        );
       }
-    });
+      return;
+    }
+
+    try {
+      final tempDir = await getTemporaryDirectory();
+      final filePath =
+          '${tempDir.path}${Platform.pathSeparator}voice_${DateTime.now().millisecondsSinceEpoch}.m4a';
+      await _audioRecorder.start(
+        const RecordConfig(
+          encoder: AudioEncoder.aacLc,
+          bitRate: 64000,
+          sampleRate: 44100,
+        ),
+        path: filePath,
+      );
+      _currentRecordingPath = filePath;
+
+      if (!mounted) return;
+      setState(() {
+        _isRecordingVoice = true;
+        _recordingSeconds = 0;
+        _stagedAttachment = null;
+      });
+      _recordingTimer?.cancel();
+      _recordingTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+        if (mounted) {
+          setState(() {
+            _recordingSeconds++;
+          });
+        }
+      });
+    } catch (e) {
+      debugPrint('[VoiceNote] Start recording error: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Could not start recording: $e'),
+            backgroundColor: const Color(0xFFDC2626),
+          ),
+        );
+      }
+    }
   }
 
-  void _cancelVoiceRecording() {
+  Future<void> _cancelVoiceRecording() async {
     HapticFeedback.lightImpact();
     _recordingTimer?.cancel();
-    setState(() {
-      _isRecordingVoice = false;
-      _recordingSeconds = 0;
-    });
+    try {
+      await _audioRecorder.stop();
+      if (_currentRecordingPath != null) {
+        final f = File(_currentRecordingPath!);
+        if (await f.exists()) {
+          await f.delete();
+        }
+      }
+    } catch (_) {}
+    _currentRecordingPath = null;
+    if (mounted) {
+      setState(() {
+        _isRecordingVoice = false;
+        _recordingSeconds = 0;
+      });
+    }
   }
 
-  void _sendVoiceRecording() {
+  Future<void> _sendVoiceRecording() async {
+    if (_isBlocked) {
+      await _cancelVoiceRecording();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Unblock ${widget.teammate['name'] ?? 'this user'} to send voice notes.',
+            ),
+            backgroundColor: const Color(0xFFDC2626),
+          ),
+        );
+      }
+      return;
+    }
     _recordingTimer?.cancel();
     HapticFeedback.mediumImpact();
     SoundService.playMessageSentSound();
+
+    String? recordedPath;
+    try {
+      recordedPath = await _audioRecorder.stop();
+    } catch (e) {
+      debugPrint('[VoiceNote] Stop recording error: $e');
+    }
+    recordedPath ??= _currentRecordingPath;
+    _currentRecordingPath = null;
 
     final int sec = _recordingSeconds > 0 ? _recordingSeconds : 1;
     final int minutes = sec ~/ 60;
@@ -290,28 +592,50 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
     final String formattedDuration =
         '$minutes:${remainingSec.toString().padLeft(2, '0')}';
     final name = widget.teammate['name'] ?? 'Teammate';
+    final labelText = '🎙 Voice Note ($formattedDuration)';
 
-    setState(() {
-      _messages.add({
-        'text': '',
-        'isUser': true,
-        'time': 'Now',
-        'status': 'sent',
-        'attachmentType': 'voice',
-        'attachmentName': 'voice_note.aac',
-        'voiceDuration': formattedDuration,
+    final Map<String, dynamic> msgEntry = {
+      'text': labelText,
+      'isUser': true,
+      'time': 'Now',
+      'status': 'sent',
+      'attachmentType': 'voice',
+      'attachmentName': 'voice_note.m4a',
+      'voiceDuration': formattedDuration,
+      'localPath': ?recordedPath,
+    };
+
+    if (mounted) {
+      setState(() {
+        _messages.add(msgEntry);
+        _isRecordingVoice = false;
+        _recordingSeconds = 0;
       });
-      _isRecordingVoice = false;
-      _recordingSeconds = 0;
-    });
+      _scrollToBottom(animate: true, delayMs: 50);
+    }
+
+    String? publicUrl;
+    if (recordedPath != null && await File(recordedPath).exists()) {
+      publicUrl = await SupabaseService.instance.uploadChatAttachment(
+        File(recordedPath),
+      );
+      if (publicUrl != null && mounted) {
+        setState(() {
+          msgEntry['attachmentUrl'] = publicUrl;
+        });
+      }
+    }
 
     try {
-      SupabaseService.instance.sendDirectMessage(
+      await SupabaseService.instance.sendDirectMessage(
         receiverName: name,
-        message: '🎙 Voice Note ($formattedDuration)',
+        message: labelText,
+        mediaUrl: publicUrl,
       );
     } catch (_) {}
   }
+
+  bool _isUploadingAttachment = false;
 
   void _stageAttachment(Map<String, dynamic> attachment) {
     setState(() {
@@ -319,34 +643,176 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
     });
   }
 
+  Future<void> _pickImage(ImageSource source) async {
+    try {
+      final ImagePicker picker = ImagePicker();
+      final XFile? image = await picker.pickImage(
+        source: source,
+        imageQuality: 85,
+        maxWidth: 1920,
+      );
+      if (image == null) return;
+
+      setState(() {
+        _isUploadingAttachment = true;
+      });
+
+      final file = File(image.path);
+      final String? publicUrl = await SupabaseService.instance
+          .uploadChatAttachment(file);
+
+      final double fileSizeMb = (await file.length()) / (1024 * 1024);
+      final String sizeStr = '${fileSizeMb.toStringAsFixed(1)} MB';
+
+      if (mounted) {
+        setState(() {
+          _isUploadingAttachment = false;
+        });
+      }
+
+      _stageAttachment({
+        'type': 'image',
+        'name': image.name,
+        'url': publicUrl ?? image.path,
+        'localPath': image.path,
+        'size': sizeStr,
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isUploadingAttachment = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Failed to pick image: $e',
+              style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w600),
+            ),
+            backgroundColor: const Color(0xFFDC2626),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _pickDocument() async {
+    try {
+      final FilePickerResult? result = await FilePicker.platform.pickFiles(
+        type: FileType.any,
+        allowMultiple: false,
+      );
+      if (result == null || result.files.isEmpty) return;
+      final PlatformFile pFile = result.files.first;
+      if (pFile.path == null) return;
+
+      setState(() {
+        _isUploadingAttachment = true;
+      });
+
+      final file = File(pFile.path!);
+      final String? publicUrl = await SupabaseService.instance
+          .uploadChatAttachment(file);
+
+      final double fileSizeMb = pFile.size / (1024 * 1024);
+      final String sizeStr = fileSizeMb < 0.1
+          ? '${(pFile.size / 1024).toStringAsFixed(0)} KB'
+          : '${fileSizeMb.toStringAsFixed(1)} MB';
+
+      if (mounted) {
+        setState(() {
+          _isUploadingAttachment = false;
+        });
+      }
+
+      _stageAttachment({
+        'type': 'file',
+        'name': pFile.name,
+        'url': publicUrl ?? pFile.path,
+        'localPath': pFile.path,
+        'size': sizeStr,
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isUploadingAttachment = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Failed to pick document: $e',
+              style: GoogleFonts.plusJakartaSans(fontWeight: FontWeight.w600),
+            ),
+            backgroundColor: const Color(0xFFDC2626),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _sendMessage() async {
+    if (_isBlocked) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Unblock ${widget.teammate['name'] ?? 'this user'} to send messages.',
+          ),
+          backgroundColor: const Color(0xFFDC2626),
+        ),
+      );
+      return;
+    }
     final text = _messageController.text.trim();
     if (text.isEmpty && _stagedAttachment == null) return;
 
     HapticFeedback.lightImpact();
     SoundService.playMessageSentSound();
     final name = widget.teammate['name'] ?? 'Teammate';
-    final String? mediaUrl = _stagedAttachment != null ? _stagedAttachment!['url'] : null;
+    final String? mediaUrl = _stagedAttachment != null
+        ? _stagedAttachment!['url']
+        : null;
+
+    final Map<String, dynamic>? currentReply = _replyingToMessage;
+    String outgoingText = text;
+    if (currentReply != null) {
+      final rSender = currentReply['sender'] ?? 'Teammate';
+      final rText = (currentReply['text'] as String? ?? '').replaceAll(
+        '\n',
+        ' ',
+      );
+      outgoingText = '[reply:$rSender:$rText]\n$text';
+    }
 
     setState(() {
       _messages.add({
         'text': text,
+        'replyTo': ?currentReply,
         'isUser': true,
         'time': 'Now',
         'status': 'sent',
-        if (_stagedAttachment != null) 'attachmentType': _stagedAttachment!['type'],
-        if (_stagedAttachment != null) 'attachmentName': _stagedAttachment!['name'],
-        if (_stagedAttachment != null) 'attachmentUrl': _stagedAttachment!['url'],
+        if (_stagedAttachment != null)
+          'attachmentType': _stagedAttachment!['type'],
+        if (_stagedAttachment != null)
+          'attachmentName': _stagedAttachment!['name'],
+        if (_stagedAttachment != null)
+          'attachmentSize': _stagedAttachment!['size'],
+        if (_stagedAttachment != null)
+          'attachmentUrl': _stagedAttachment!['url'],
+        if (_stagedAttachment != null)
+          'attachmentLocalPath': _stagedAttachment!['localPath'],
       });
       _stagedAttachment = null;
+      _replyingToMessage = null;
     });
 
     _messageController.clear();
+    _scrollToBottom(animate: true, delayMs: 50);
 
     try {
       await SupabaseService.instance.sendDirectMessage(
         receiverName: name,
-        message: text,
+        message: outgoingText,
         mediaUrl: mediaUrl,
       );
       if (mounted) {
@@ -356,7 +822,9 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
       }
     } catch (e, stack) {
       final String errorDetails = '$e\n\nStacktrace:\n$stack';
-      debugPrint('[DirectChatScreen] Error sending direct message: $errorDetails');
+      debugPrint(
+        '[DirectChatScreen] Error sending direct message: $errorDetails',
+      );
 
       await OfflineSyncService.instance.enqueueAction(
         actionType: 'send_message',
@@ -377,7 +845,11 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
           SnackBar(
             content: Row(
               children: [
-                const Icon(Icons.error_outline_rounded, color: Colors.white, size: 18),
+                const Icon(
+                  Icons.error_outline_rounded,
+                  color: Colors.white,
+                  size: 18,
+                ),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
@@ -395,11 +867,17 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
             backgroundColor: const Color(0xFFDC2626), // Error Red
             behavior: SnackBarBehavior.floating,
             duration: const Duration(seconds: 7),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
             action: SnackBarAction(
               label: 'View More',
               textColor: const Color(0xFFFFD8CC),
-              onPressed: () => _showErrorDiagnosticsModal(context, e.toString(), errorDetails),
+              onPressed: () => _showErrorDiagnosticsModal(
+                context,
+                e.toString(),
+                errorDetails,
+              ),
             ),
           ),
         );
@@ -407,7 +885,12 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
     }
   }
 
-  void _showErrorDiagnosticsModal(BuildContext context, String shortErr, String fullDetails, {String title = 'Message Delivery Error'}) {
+  void _showErrorDiagnosticsModal(
+    BuildContext context,
+    String shortErr,
+    String fullDetails, {
+    String title = 'Message Delivery Error',
+  }) {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -438,7 +921,11 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
                           color: const Color(0xFFFEE2E2),
                           borderRadius: BorderRadius.circular(10),
                         ),
-                        child: const Icon(Icons.bug_report_rounded, color: Color(0xFFDC2626), size: 20),
+                        child: const Icon(
+                          Icons.bug_report_rounded,
+                          color: Color(0xFFDC2626),
+                          size: 20,
+                        ),
                       ),
                       const SizedBox(width: 10),
                       Text(
@@ -538,8 +1025,11 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
     final role = widget.teammate['role'] ?? 'Frontend Architect';
     final avatar = (_partnerAvatarUrl != null && _partnerAvatarUrl!.isNotEmpty)
         ? _partnerAvatarUrl!
-        : (widget.teammate['avatar'] as String? ?? widget.teammate['avatar_url'] as String? ?? '');
-    final isOnline = _isPartnerClockedIn || (widget.teammate['is_clocked_in'] == true);
+        : (widget.teammate['avatar'] as String? ??
+              widget.teammate['avatar_url'] as String? ??
+              '');
+    final isOnline =
+        _isPartnerClockedIn || (widget.teammate['is_clocked_in'] == true);
 
     return Scaffold(
       backgroundColor: const Color(0xFFFAF8FF),
@@ -547,18 +1037,23 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
         backgroundColor: Colors.white,
         elevation: 0.5,
         leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new_rounded,
-              color: Color(0xFF2D3142), size: 20),
+          icon: const Icon(
+            Icons.arrow_back_ios_new_rounded,
+            color: Color(0xFF2D3142),
+            size: 20,
+          ),
           onPressed: () => Navigator.of(context).pop(),
         ),
         title: GestureDetector(
-          onTap: () {
-            Navigator.push(
+          onTap: () async {
+            await Navigator.push(
               context,
               MaterialPageRoute(
-                builder: (context) => ChatSettingsScreen(teammate: widget.teammate),
+                builder: (context) =>
+                    ChatSettingsScreen(teammate: widget.teammate),
               ),
             );
+            _loadChatPreferences();
           },
           child: Row(
             children: [
@@ -567,7 +1062,9 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
                   CircleAvatar(
                     radius: 18,
                     backgroundColor: const Color(0xFFFFDBD0),
-                    child: (avatar.startsWith('http') || (avatar.isNotEmpty && File(avatar).existsSync()))
+                    child:
+                        (avatar.startsWith('http') ||
+                            (avatar.isNotEmpty && File(avatar).existsSync()))
                         ? ClipOval(
                             child: avatar.startsWith('http')
                                 ? Image.network(
@@ -575,28 +1072,34 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
                                     fit: BoxFit.cover,
                                     width: 36,
                                     height: 36,
-                                    errorBuilder: (context, error, stackTrace) => Text(
-                                      name.isNotEmpty ? name[0].toUpperCase() : '?',
-                                      style: GoogleFonts.plusJakartaSans(
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w800,
-                                        color: const Color(0xFFAB3500),
-                                      ),
-                                    ),
+                                    errorBuilder:
+                                        (context, error, stackTrace) => Text(
+                                          name.isNotEmpty
+                                              ? name[0].toUpperCase()
+                                              : '?',
+                                          style: GoogleFonts.plusJakartaSans(
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w800,
+                                            color: const Color(0xFFAB3500),
+                                          ),
+                                        ),
                                   )
                                 : Image.file(
                                     File(avatar),
                                     fit: BoxFit.cover,
                                     width: 36,
                                     height: 36,
-                                    errorBuilder: (context, error, stackTrace) => Text(
-                                      name.isNotEmpty ? name[0].toUpperCase() : '?',
-                                      style: GoogleFonts.plusJakartaSans(
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w800,
-                                        color: const Color(0xFFAB3500),
-                                      ),
-                                    ),
+                                    errorBuilder:
+                                        (context, error, stackTrace) => Text(
+                                          name.isNotEmpty
+                                              ? name[0].toUpperCase()
+                                              : '?',
+                                          style: GoogleFonts.plusJakartaSans(
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w800,
+                                            color: const Color(0xFFAB3500),
+                                          ),
+                                        ),
                                   ),
                           )
                         : Text(
@@ -655,7 +1158,8 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
             tooltip: 'Audio Call',
             onPressed: () async {
               final receiverId = widget.teammate['id']?.toString() ?? '';
-              final partnerName = widget.teammate['name']?.toString() ?? 'Teammate';
+              final partnerName =
+                  widget.teammate['name']?.toString() ?? 'Teammate';
               Map<String, dynamic>? callRes;
               try {
                 callRes = await SupabaseService.instance.createCallInvite(
@@ -668,7 +1172,7 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
                   context,
                   MaterialPageRoute(
                     builder: (context) => CallScreen(
-                      teammate: widget.teammate,
+                      teammate: {...widget.teammate, 'avatar': avatar},
                       isVideoCall: false,
                       callInviteData: callRes,
                     ),
@@ -676,14 +1180,20 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
                 );
               } catch (e, stack) {
                 final String errorDetails = '$e\n\nStacktrace:\n$stack';
-                debugPrint('[DirectChatScreen] Error starting voice call: $errorDetails');
+                debugPrint(
+                  '[DirectChatScreen] Error starting voice call: $errorDetails',
+                );
                 if (context.mounted) {
                   ScaffoldMessenger.of(context).hideCurrentSnackBar();
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                       content: Row(
                         children: [
-                          const Icon(Icons.error_outline_rounded, color: Colors.white, size: 18),
+                          const Icon(
+                            Icons.error_outline_rounded,
+                            color: Colors.white,
+                            size: 18,
+                          ),
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
@@ -701,7 +1211,9 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
                       backgroundColor: const Color(0xFFDC2626),
                       behavior: SnackBarBehavior.floating,
                       duration: const Duration(seconds: 7),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
                       action: SnackBarAction(
                         label: 'View More',
                         textColor: const Color(0xFFFFD8CC),
@@ -734,7 +1246,8 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
             tooltip: 'Video Call',
             onPressed: () async {
               final receiverId = widget.teammate['id']?.toString() ?? '';
-              final partnerName = widget.teammate['name']?.toString() ?? 'Teammate';
+              final partnerName =
+                  widget.teammate['name']?.toString() ?? 'Teammate';
               Map<String, dynamic>? callRes;
               try {
                 callRes = await SupabaseService.instance.createCallInvite(
@@ -747,7 +1260,7 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
                   context,
                   MaterialPageRoute(
                     builder: (context) => CallScreen(
-                      teammate: widget.teammate,
+                      teammate: {...widget.teammate, 'avatar': avatar},
                       isVideoCall: true,
                       callInviteData: callRes,
                     ),
@@ -755,14 +1268,20 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
                 );
               } catch (e, stack) {
                 final String errorDetails = '$e\n\nStacktrace:\n$stack';
-                debugPrint('[DirectChatScreen] Error starting video call: $errorDetails');
+                debugPrint(
+                  '[DirectChatScreen] Error starting video call: $errorDetails',
+                );
                 if (context.mounted) {
                   ScaffoldMessenger.of(context).hideCurrentSnackBar();
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
                       content: Row(
                         children: [
-                          const Icon(Icons.error_outline_rounded, color: Colors.white, size: 18),
+                          const Icon(
+                            Icons.error_outline_rounded,
+                            color: Colors.white,
+                            size: 18,
+                          ),
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
@@ -780,7 +1299,9 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
                       backgroundColor: const Color(0xFFDC2626),
                       behavior: SnackBarBehavior.floating,
                       duration: const Duration(seconds: 7),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
                       action: SnackBarAction(
                         label: 'View More',
                         textColor: const Color(0xFFFFD8CC),
@@ -822,7 +1343,9 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
                 size: 20,
               ),
             ),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+            ),
             color: const Color(0xFF171B2B),
             onSelected: (val) {
               if (val == 'mute') _toggleMute();
@@ -835,14 +1358,20 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
                 child: Row(
                   children: [
                     Icon(
-                      _isMuted ? Icons.notifications_active_rounded : Icons.notifications_off_rounded,
+                      _isMuted
+                          ? Icons.notifications_active_rounded
+                          : Icons.notifications_off_rounded,
                       color: const Color(0xFFFF9E7A),
                       size: 18,
                     ),
                     const SizedBox(width: 10),
                     Text(
                       _isMuted ? 'Unmute Notifications' : 'Mute Notifications',
-                      style: GoogleFonts.plusJakartaSans(color: Colors.white, fontSize: 13.5, fontWeight: FontWeight.w600),
+                      style: GoogleFonts.plusJakartaSans(
+                        color: Colors.white,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ],
                 ),
@@ -852,14 +1381,20 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
                 child: Row(
                   children: [
                     Icon(
-                      _isBlocked ? Icons.check_circle_outline_rounded : Icons.block_rounded,
+                      _isBlocked
+                          ? Icons.check_circle_outline_rounded
+                          : Icons.block_rounded,
                       color: const Color(0xFFFF99C8),
                       size: 18,
                     ),
                     const SizedBox(width: 10),
                     Text(
                       _isBlocked ? 'Unblock Teammate' : 'Block Teammate',
-                      style: GoogleFonts.plusJakartaSans(color: Colors.white, fontSize: 13.5, fontWeight: FontWeight.w600),
+                      style: GoogleFonts.plusJakartaSans(
+                        color: Colors.white,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ],
                 ),
@@ -877,7 +1412,11 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
                     const SizedBox(width: 10),
                     Text(
                       'Delete Chat',
-                      style: GoogleFonts.plusJakartaSans(color: const Color(0xFFEF4444), fontSize: 13.5, fontWeight: FontWeight.w700),
+                      style: GoogleFonts.plusJakartaSans(
+                        color: const Color(0xFFEF4444),
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ],
                 ),
@@ -900,9 +1439,11 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
                   await Future.delayed(const Duration(milliseconds: 1000));
                 },
                 child: ListView.builder(
+                  controller: _scrollController,
                   padding: const EdgeInsets.all(20),
                   physics: const AlwaysScrollableScrollPhysics(
-                      parent: BouncingScrollPhysics()),
+                    parent: BouncingScrollPhysics(),
+                  ),
                   itemCount: _messages.length + (_isTeammateTyping ? 1 : 0),
                   itemBuilder: (context, index) {
                     if (_isTeammateTyping && index == _messages.length) {
@@ -910,47 +1451,103 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
                     }
                     final msg = _messages[index];
                     final isUser = msg['isUser'] == true;
+                    final partnerName = widget.teammate['name'] ?? 'Teammate';
+                    final msgKey = 'msg_${index}_${msg['time']}_${msg['text']}';
 
-                    return Align(
-                      alignment:
-                          isUser ? Alignment.centerRight : Alignment.centerLeft,
-                      child: Container(
-                        margin: const EdgeInsets.only(bottom: 6),
-                        constraints: BoxConstraints(
-                          minWidth: 44,
-                          maxWidth: MediaQuery.of(context).size.width * 0.75,
-                        ),
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 8),
-                        decoration: BoxDecoration(
-                          gradient: isUser
-                              ? const LinearGradient(
-                                  colors: [Color(0xFFFF6B35), Color(0xFFFF8552)],
-                                  begin: Alignment.topLeft,
-                                  end: Alignment.bottomRight,
-                                )
-                              : null,
-                          color: isUser ? null : Colors.white,
-                          borderRadius: BorderRadius.only(
-                            topLeft: const Radius.circular(18),
-                            topRight: const Radius.circular(18),
-                            bottomLeft: Radius.circular(isUser ? 18 : 4),
-                            bottomRight: Radius.circular(isUser ? 4 : 18),
-                          ),
-                          border: isUser
-                              ? null
-                              : Border.all(color: const Color(0xFFE4E7FE)),
-                          boxShadow: [
-                            BoxShadow(
-                              color: isUser
-                                  ? const Color(0x33FF6B35)
-                                  : Colors.black.withValues(alpha: 0.03),
-                              blurRadius: 6,
-                              offset: const Offset(0, 2),
+                    return Dismissible(
+                      key: Key(msgKey),
+                      direction: DismissDirection.startToEnd,
+                      confirmDismiss: (direction) async {
+                        HapticFeedback.mediumImpact();
+                        setState(() {
+                          _replyingToMessage = {
+                            'sender': isUser ? 'You' : partnerName,
+                            'text': (msg['text'] as String? ?? '').isNotEmpty
+                                ? msg['text']
+                                : (msg['attachmentType'] != null
+                                      ? '[${msg['attachmentType']}]'
+                                      : 'Message'),
+                          };
+                        });
+                        _messageFocusNode.requestFocus();
+                        return false;
+                      },
+                      background: Container(
+                        alignment: Alignment.centerLeft,
+                        padding: const EdgeInsets.only(left: 16),
+                        child: Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(8),
+                              decoration: const BoxDecoration(
+                                color: Color(0xFFFFF0EB),
+                                shape: BoxShape.circle,
+                              ),
+                              child: const Icon(
+                                Icons.reply_rounded,
+                                color: Color(0xFFFF6B35),
+                                size: 20,
+                              ),
                             ),
                           ],
                         ),
-                        child: _buildMessageContent(msg, isUser),
+                      ),
+                      child: GestureDetector(
+                        onLongPress: () => _showContextMenuForMessage(
+                          context,
+                          msg,
+                          isUser,
+                          index,
+                        ),
+                        child: Align(
+                          alignment: isUser
+                              ? Alignment.centerRight
+                              : Alignment.centerLeft,
+                          child: Container(
+                            margin: const EdgeInsets.only(bottom: 6),
+                            constraints: BoxConstraints(
+                              minWidth: 44,
+                              maxWidth:
+                                  MediaQuery.of(context).size.width * 0.75,
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              gradient: isUser
+                                  ? const LinearGradient(
+                                      colors: [
+                                        Color(0xFFFF6B35),
+                                        Color(0xFFFF8552),
+                                      ],
+                                      begin: Alignment.topLeft,
+                                      end: Alignment.bottomRight,
+                                    )
+                                  : null,
+                              color: isUser ? null : Colors.white,
+                              borderRadius: BorderRadius.only(
+                                topLeft: const Radius.circular(18),
+                                topRight: const Radius.circular(18),
+                                bottomLeft: Radius.circular(isUser ? 18 : 4),
+                                bottomRight: Radius.circular(isUser ? 4 : 18),
+                              ),
+                              border: isUser
+                                  ? null
+                                  : Border.all(color: const Color(0xFFE4E7FE)),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: isUser
+                                      ? const Color(0x33FF6B35)
+                                      : Colors.black.withValues(alpha: 0.03),
+                                  blurRadius: 6,
+                                  offset: const Offset(0, 2),
+                                ),
+                              ],
+                            ),
+                            child: _buildMessageContent(msg, isUser),
+                          ),
+                        ),
                       ),
                     );
                   },
@@ -958,6 +1555,37 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
               ),
             ),
           ),
+
+          // WhatsApp style Reply Preview Banner
+          _buildReplyPreviewBanner(),
+
+          // Uploading Attachment Progress Banner
+          if (_isUploadingAttachment)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              color: const Color(0xFFFFF0EB),
+              child: Row(
+                children: [
+                  const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Color(0xFFFF6B35),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Text(
+                    'Uploading attachment to Supabase...',
+                    style: GoogleFonts.plusJakartaSans(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: const Color(0xFFFF6B35),
+                    ),
+                  ),
+                ],
+              ),
+            ),
 
           // Staged Attachment Preview Bar (if an item is selected to send)
           if (_stagedAttachment != null)
@@ -970,8 +1598,8 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
                     _stagedAttachment!['type'] == 'file'
                         ? Icons.insert_drive_file_rounded
                         : _stagedAttachment!['type'] == 'image'
-                            ? Icons.image_rounded
-                            : Icons.mic_rounded,
+                        ? Icons.image_rounded
+                        : Icons.mic_rounded,
                     color: const Color(0xFFFF6B35),
                     size: 20,
                   ),
@@ -1007,9 +1635,7 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               decoration: const BoxDecoration(
                 color: Colors.white,
-                border: Border(
-                  top: BorderSide(color: Color(0xFFE4E7FE)),
-                ),
+                border: Border(top: BorderSide(color: Color(0xFFE4E7FE))),
               ),
               child: SafeArea(
                 child: Row(
@@ -1033,9 +1659,13 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
                             Expanded(
                               child: TextField(
                                 controller: _messageController,
+                                focusNode: _messageFocusNode,
                                 style: GoogleFonts.beVietnamPro(fontSize: 14),
                                 onTap: () {
-                                  SystemChannels.textInput.invokeMethod('TextInput.show');
+                                  SystemChannels.textInput.invokeMethod(
+                                    'TextInput.show',
+                                  );
+                                  _scrollToBottom(animate: true, delayMs: 150);
                                 },
                                 decoration: InputDecoration(
                                   hintText: 'Type your message...',
@@ -1092,11 +1722,240 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
     );
   }
 
+  Widget _buildReplyPreviewBanner() {
+    if (_replyingToMessage == null) return const SizedBox.shrink();
+    final replySender = _replyingToMessage!['sender'] ?? 'Teammate';
+    final replyText = _replyingToMessage!['text'] as String? ?? 'Message';
+    final isUserReply = replySender == 'You';
+
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFFE4E7FE)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.04),
+            blurRadius: 6,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 4,
+            height: 36,
+            decoration: BoxDecoration(
+              color: isUserReply
+                  ? const Color(0xFFFF6B35)
+                  : const Color(0xFF00C49A),
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Replying to $replySender',
+                  style: GoogleFonts.plusJakartaSans(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: isUserReply
+                        ? const Color(0xFFFF6B35)
+                        : const Color(0xFF00C49A),
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  replyText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: GoogleFonts.beVietnamPro(
+                    fontSize: 13,
+                    color: const Color(0xFF4A4E69),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          GestureDetector(
+            onTap: () {
+              setState(() {
+                _replyingToMessage = null;
+              });
+            },
+            child: const Padding(
+              padding: EdgeInsets.all(4.0),
+              child: Icon(
+                Icons.close_rounded,
+                size: 18,
+                color: Color(0xFF8D7168),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showContextMenuForMessage(
+    BuildContext context,
+    Map<String, dynamic> msg,
+    bool isUser,
+    int index,
+  ) {
+    final partnerName = widget.teammate['name'] ?? 'Teammate';
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFDEE1F8),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              const SizedBox(height: 12),
+              ListTile(
+                leading: const Icon(
+                  Icons.reply_rounded,
+                  color: Color(0xFFFF6B35),
+                ),
+                title: Text(
+                  'Reply',
+                  style: GoogleFonts.plusJakartaSans(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  setState(() {
+                    _replyingToMessage = {
+                      'sender': isUser ? 'You' : partnerName,
+                      'text': (msg['text'] as String? ?? '').isNotEmpty
+                          ? msg['text']
+                          : (msg['attachmentType'] != null
+                                ? '[${msg['attachmentType']}]'
+                                : 'Message'),
+                    };
+                  });
+                  _messageFocusNode.requestFocus();
+                },
+              ),
+              if ((msg['text'] as String? ?? '').isNotEmpty)
+                ListTile(
+                  leading: const Icon(
+                    Icons.copy_rounded,
+                    color: Color(0xFF4A4E69),
+                  ),
+                  title: Text(
+                    'Copy Text',
+                    style: GoogleFonts.plusJakartaSans(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    Clipboard.setData(ClipboardData(text: msg['text']));
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          'Message copied to clipboard',
+                          style: GoogleFonts.plusJakartaSans(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        behavior: SnackBarBehavior.floating,
+                      ),
+                    );
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildQuotedReplyBox(Map<String, dynamic> replyTo, bool isUser) {
+    final rSender = replyTo['sender'] as String? ?? 'Teammate';
+    final rText = replyTo['text'] as String? ?? '';
+    final isUserReply = rSender == 'You';
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: isUser
+            ? Colors.black.withValues(alpha: 0.18)
+            : const Color(0xFFF3F2FF),
+        borderRadius: BorderRadius.circular(10),
+        border: Border(
+          left: BorderSide(
+            color: isUser
+                ? Colors.white.withValues(alpha: 0.9)
+                : (isUserReply
+                      ? const Color(0xFFFF6B35)
+                      : const Color(0xFF00C49A)),
+            width: 3,
+          ),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            rSender,
+            style: GoogleFonts.plusJakartaSans(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+              color: isUser
+                  ? Colors.white
+                  : (isUserReply
+                        ? const Color(0xFFFF6B35)
+                        : const Color(0xFF00C49A)),
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            rText,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: GoogleFonts.beVietnamPro(
+              fontSize: 12,
+              color: isUser
+                  ? Colors.white.withValues(alpha: 0.88)
+                  : const Color(0xFF4A4E69),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildMessageContent(Map<String, dynamic> msg, bool isUser) {
     final text = msg['text'] as String? ?? '';
     final attachmentType = msg['attachmentType'];
     final hasText = text.isNotEmpty;
     final timeStr = msg['time'] as String? ?? '';
+    final replyTo = msg['replyTo'] as Map<String, dynamic>?;
 
     final timestampWidget = Row(
       mainAxisSize: MainAxisSize.min,
@@ -1119,12 +1978,18 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
       ],
     );
 
-    if (attachmentType != null) {
+    final Widget? replyWidget = replyTo != null
+        ? _buildQuotedReplyBox(replyTo, isUser)
+        : null;
+
+    if (replyWidget != null || attachmentType != null) {
       return Column(
         mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment:
-            isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        crossAxisAlignment: isUser
+            ? CrossAxisAlignment.end
+            : CrossAxisAlignment.start,
         children: [
+          ?replyWidget,
           if (hasText) ...[
             Text(
               text,
@@ -1140,10 +2005,7 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
           if (attachmentType == 'image') _buildImageBubble(msg, isUser),
           if (attachmentType == 'voice') _buildVoiceBubble(msg, isUser),
           const SizedBox(height: 4),
-          Align(
-            alignment: Alignment.bottomRight,
-            child: timestampWidget,
-          ),
+          Align(alignment: Alignment.bottomRight, child: timestampWidget),
         ],
       );
     }
@@ -1186,10 +2048,7 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
             ),
           ),
           const SizedBox(height: 3),
-          Align(
-            alignment: Alignment.bottomRight,
-            child: timestampWidget,
-          ),
+          Align(alignment: Alignment.bottomRight, child: timestampWidget),
         ],
       );
     }
@@ -1197,8 +2056,18 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
 
   /// File Document Attachment Card
   Widget _buildFileBubble(Map<String, dynamic> msg, bool isUser) {
-    final fileName = msg['attachmentName'] ?? 'Document.pdf';
-    final fileSize = msg['attachmentSize'] ?? '1.2 MB';
+    final fileName = msg['attachmentName'] as String? ?? 'Document.pdf';
+    final fileSize = msg['attachmentSize'] as String? ?? 'Document';
+
+    IconData fileIcon = Icons.insert_drive_file_rounded;
+    final ext = fileName.split('.').last.toLowerCase();
+    if (ext == 'pdf') fileIcon = Icons.picture_as_pdf_rounded;
+    if (['doc', 'docx'].contains(ext)) fileIcon = Icons.description_rounded;
+    if (['xls', 'xlsx'].contains(ext)) fileIcon = Icons.table_chart_rounded;
+    if (['zip', 'rar'].contains(ext)) fileIcon = Icons.folder_zip_rounded;
+    if (['mp3', 'wav', 'aac'].contains(ext)) {
+      fileIcon = Icons.audiotrack_rounded;
+    }
 
     return Container(
       padding: const EdgeInsets.all(10),
@@ -1222,7 +2091,7 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
               shape: BoxShape.circle,
             ),
             child: Icon(
-              Icons.picture_as_pdf_rounded,
+              fileIcon,
               color: isUser ? const Color(0xFFFF6B35) : Colors.white,
               size: 20,
             ),
@@ -1252,8 +2121,9 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
               ],
             ),
           ),
+          const SizedBox(width: 6),
           Icon(
-            Icons.download_rounded,
+            Icons.file_present_rounded,
             color: isUser ? Colors.white : const Color(0xFFFF6B35),
             size: 20,
           ),
@@ -1264,50 +2134,197 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
 
   /// Image Media Preview Card
   Widget _buildImageBubble(Map<String, dynamic> msg, bool isUser) {
-    final url = msg['attachmentUrl'];
+    final url = msg['attachmentUrl'] as String? ?? '';
+    final localPath = msg['attachmentLocalPath'] as String? ?? '';
 
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(12),
-      child: Container(
-        height: 150,
-        width: double.infinity,
-        color: Colors.grey[200],
-        child: Image.network(
-          url ??
-              'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?auto=format&fit=crop&w=600&q=80',
-          fit: BoxFit.cover,
-          errorBuilder: (context, error, stackTrace) {
-            return Container(
-              color: const Color(0xFFF3F2FF),
-              padding: const EdgeInsets.all(12),
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(Icons.photo_library_rounded,
-                        color: Color(0xFF95416C), size: 28),
-                    const SizedBox(height: 6),
-                    Text(
-                      'Image Attachment (Offline Preview)',
-                      style: GoogleFonts.beVietnamPro(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: const Color(0xFF594139),
-                      ),
-                    ),
-                  ],
+    Widget imageWidget;
+    if (url.startsWith('http')) {
+      imageWidget = Image.network(
+        url,
+        fit: BoxFit.cover,
+        loadingBuilder: (context, child, loadingProgress) {
+          if (loadingProgress == null) return child;
+          return Container(
+            height: 180,
+            color: const Color(0xFFF3F2FF),
+            child: const Center(
+              child: SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: Color(0xFFFF6B35),
                 ),
               ),
-            );
-          },
+            ),
+          );
+        },
+        errorBuilder: (context, error, stackTrace) {
+          if (localPath.isNotEmpty && File(localPath).existsSync()) {
+            return Image.file(File(localPath), fit: BoxFit.cover);
+          }
+          return Container(
+            height: 140,
+            color: const Color(0xFFF3F2FF),
+            padding: const EdgeInsets.all(12),
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.broken_image_rounded,
+                    color: Color(0xFFFF6B35),
+                    size: 28,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Image Attachment',
+                    style: GoogleFonts.beVietnamPro(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+    } else if (localPath.isNotEmpty && File(localPath).existsSync()) {
+      imageWidget = Image.file(File(localPath), fit: BoxFit.cover);
+    } else {
+      imageWidget = Container(
+        height: 140,
+        color: const Color(0xFFF3F2FF),
+        child: const Center(
+          child: Icon(Icons.image_rounded, color: Color(0xFFFF6B35), size: 28),
+        ),
+      );
+    }
+
+    return GestureDetector(
+      onTap: () {
+        showDialog(
+          context: context,
+          builder: (ctx) => Dialog.fullscreen(
+            backgroundColor: Colors.black,
+            child: Stack(
+              children: [
+                Center(
+                  child: InteractiveViewer(
+                    child: url.startsWith('http')
+                        ? Image.network(url)
+                        : (localPath.isNotEmpty && File(localPath).existsSync()
+                              ? Image.file(File(localPath))
+                              : const SizedBox.shrink()),
+                  ),
+                ),
+                Positioned(
+                  top: 40,
+                  right: 20,
+                  child: IconButton(
+                    icon: const Icon(
+                      Icons.close_rounded,
+                      color: Colors.white,
+                      size: 28,
+                    ),
+                    onPressed: () => Navigator.pop(ctx),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(14),
+        child: Container(
+          constraints: const BoxConstraints(maxHeight: 220, minHeight: 120),
+          width: double.infinity,
+          child: imageWidget,
         ),
       ),
     );
   }
 
   /// Voice Note Player Card
+  Future<void> _toggleVoicePlayback(Map<String, dynamic> msg) async {
+    final String key =
+        msg['attachmentUrl']?.toString() ??
+        msg['localPath']?.toString() ??
+        '${msg['time']}_${msg['voiceDuration']}';
+
+    if (_isPlayingVoice && _playingVoiceKey == key) {
+      await _voicePlayer.stop();
+      if (mounted) {
+        setState(() {
+          _isPlayingVoice = false;
+          _playingVoiceKey = null;
+        });
+      }
+      return;
+    }
+
+    final localPath = msg['localPath']?.toString();
+    final remoteUrl = msg['attachmentUrl']?.toString();
+
+    Source? source;
+    if (localPath != null &&
+        localPath.isNotEmpty &&
+        await File(localPath).exists()) {
+      source = DeviceFileSource(localPath);
+    } else if (remoteUrl != null && remoteUrl.isNotEmpty) {
+      source = UrlSource(remoteUrl);
+    }
+
+    if (source == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Audio file is unavailable for this voice note.'),
+            backgroundColor: Color(0xFF2D3142),
+          ),
+        );
+      }
+      return;
+    }
+
+    _voiceCompleteSub ??= _voicePlayer.onPlayerComplete.listen((_) {
+      if (mounted) {
+        setState(() {
+          _isPlayingVoice = false;
+          _playingVoiceKey = null;
+        });
+      }
+    });
+
+    try {
+      await _voicePlayer.stop();
+      await _voicePlayer.play(source);
+      if (mounted) {
+        setState(() {
+          _isPlayingVoice = true;
+          _playingVoiceKey = key;
+        });
+      }
+    } catch (e) {
+      debugPrint('[VoiceNote] Playback error: $e');
+      if (mounted) {
+        setState(() {
+          _isPlayingVoice = false;
+          _playingVoiceKey = null;
+        });
+      }
+    }
+  }
+
   Widget _buildVoiceBubble(Map<String, dynamic> msg, bool isUser) {
-    final duration = msg['voiceDuration'] ?? '0:18';
+    final duration = msg['voiceDuration'] ?? '0:01';
+    final String key =
+        msg['attachmentUrl']?.toString() ??
+        msg['localPath']?.toString() ??
+        '${msg['time']}_${msg['voiceDuration']}';
+    final bool isThisPlaying = _isPlayingVoice && _playingVoiceKey == key;
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -1321,13 +2338,9 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
         mainAxisSize: MainAxisSize.min,
         children: [
           IconButton(
-            onPressed: () {
-              setState(() {
-                _isPlayingVoice = !_isPlayingVoice;
-              });
-            },
+            onPressed: () => _toggleVoicePlayback(msg),
             icon: Icon(
-              _isPlayingVoice
+              isThisPlaying
                   ? Icons.pause_circle_filled_rounded
                   : Icons.play_circle_fill_rounded,
               color: isUser ? Colors.white : const Color(0xFFFF6B35),
@@ -1338,7 +2351,20 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
           // Waveform bars simulation
           Row(
             children: List.generate(12, (index) {
-              final heights = [12.0, 20.0, 14.0, 26.0, 18.0, 30.0, 16.0, 24.0, 12.0, 20.0, 28.0, 14.0];
+              final heights = [
+                12.0,
+                20.0,
+                14.0,
+                26.0,
+                18.0,
+                30.0,
+                16.0,
+                24.0,
+                12.0,
+                20.0,
+                28.0,
+                14.0,
+              ];
               return Container(
                 margin: const EdgeInsets.symmetric(horizontal: 1.5),
                 width: 3,
@@ -1366,11 +2392,7 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
 
   Widget _buildStatusIcon(String status) {
     if (status == 'sent') {
-      return const Icon(
-        Icons.check_rounded,
-        size: 13,
-        color: Colors.white60,
-      );
+      return const Icon(Icons.check_rounded, size: 13, color: Colors.white60);
     } else if (status == 'delivered') {
       return const Icon(
         Icons.done_all_rounded,
@@ -1426,7 +2448,7 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
   Widget _buildAttachmentDropdown() {
     return PopupMenuButton<String>(
       tooltip: 'Attach Content',
-      offset: const Offset(0, -125),
+      offset: const Offset(0, -170),
       elevation: 8,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(20),
@@ -1435,24 +2457,17 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
       color: Colors.white,
       onSelected: (value) {
         HapticFeedback.lightImpact();
-        if (value == 'image') {
-          _stageAttachment({
-            'type': 'image',
-            'name': 'office_presentation.png',
-            'url':
-                'https://images.unsplash.com/photo-1522071820081-009f0129c71c?auto=format&fit=crop&w=600&q=80',
-          });
+        if (value == 'gallery') {
+          _pickImage(ImageSource.gallery);
+        } else if (value == 'camera') {
+          _pickImage(ImageSource.camera);
         } else if (value == 'file') {
-          _stageAttachment({
-            'type': 'file',
-            'name': 'project_summary.pdf',
-            'size': '2.4 MB',
-          });
+          _pickDocument();
         }
       },
       itemBuilder: (context) => [
         PopupMenuItem(
-          value: 'image',
+          value: 'gallery',
           child: Row(
             children: [
               Container(
@@ -1461,11 +2476,43 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
                   color: Color(0xFFFFF0EB),
                   shape: BoxShape.circle,
                 ),
-                child: const Icon(Icons.image_rounded, color: Color(0xFFFF6B35), size: 18),
+                child: const Icon(
+                  Icons.photo_library_rounded,
+                  color: Color(0xFFFF6B35),
+                  size: 18,
+                ),
               ),
               const SizedBox(width: 12),
               Text(
-                'Image / Media',
+                'Photo Gallery',
+                style: GoogleFonts.plusJakartaSans(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: const Color(0xFF2D3142),
+                ),
+              ),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'camera',
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: const BoxDecoration(
+                  color: Color(0xFFFFF0F7),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  Icons.camera_alt_rounded,
+                  color: Color(0xFF95416C),
+                  size: 18,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Text(
+                'Take Photo',
                 style: GoogleFonts.plusJakartaSans(
                   fontSize: 13.5,
                   fontWeight: FontWeight.w600,
@@ -1482,10 +2529,14 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
               Container(
                 padding: const EdgeInsets.all(8),
                 decoration: const BoxDecoration(
-                  color: Color(0xFFF3F2FF),
+                  color: Color(0xFFE6FAF5),
                   shape: BoxShape.circle,
                 ),
-                child: const Icon(Icons.insert_drive_file_rounded, color: Color(0xFF95416C), size: 18),
+                child: const Icon(
+                  Icons.insert_drive_file_rounded,
+                  color: Color(0xFF00C49A),
+                  size: 18,
+                ),
               ),
               const SizedBox(width: 12),
               Text(
@@ -1514,6 +2565,7 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
       ),
     );
   }
+
   Widget _buildVoiceRecordingBar() {
     final int minutes = _recordingSeconds ~/ 60;
     final int seconds = _recordingSeconds % 60;
@@ -1523,9 +2575,7 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: const BoxDecoration(
         color: Colors.white,
-        border: Border(
-          top: BorderSide(color: Color(0xFFE4E7FE)),
-        ),
+        border: Border(top: BorderSide(color: Color(0xFFE4E7FE))),
       ),
       child: SafeArea(
         child: Row(
@@ -1552,7 +2602,10 @@ class _DirectChatScreenState extends State<DirectChatScreen> {
             // Live Recording Visualizer Box (Pulsing Red Dot, Time Counter, Animated Waveform)
             Expanded(
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
+                ),
                 decoration: BoxDecoration(
                   color: const Color(0xFFFFF0EB),
                   borderRadius: BorderRadius.circular(24),
@@ -1741,13 +2794,15 @@ class _DoodleWallpaperPainter extends CustomPainter {
         final double scale = 0.75 + random.nextDouble() * 0.5;
         final int type = random.nextInt(12);
 
-        list.add(_DoodlePoint(
-          xRatio: xRatio.clamp(0.05, 0.95),
-          yRatio: yRatio.clamp(0.03, 0.97),
-          rotation: rotation,
-          scale: scale,
-          type: type,
-        ));
+        list.add(
+          _DoodlePoint(
+            xRatio: xRatio.clamp(0.05, 0.95),
+            yRatio: yRatio.clamp(0.03, 0.97),
+            rotation: rotation,
+            scale: scale,
+            type: type,
+          ),
+        );
       }
     }
     return list;
@@ -1775,18 +2830,42 @@ class _DoodleWallpaperPainter extends CustomPainter {
       canvas.scale(pt.scale);
 
       switch (pt.type) {
-        case 0: _drawPaw(canvas, strokePaint, fillPaint); break;
-        case 1: _drawCup(canvas, strokePaint); break;
-        case 2: _drawMochiFace(canvas, strokePaint); break;
-        case 3: _drawSparkle(canvas, strokePaint); break;
-        case 4: _drawStickyNote(canvas, strokePaint); break;
-        case 5: _drawHeart(canvas, strokePaint, fillPaint); break;
-        case 6: _drawPaperPlane(canvas, strokePaint); break;
-        case 7: _drawBobaCup(canvas, strokePaint); break;
-        case 8: _drawClock(canvas, strokePaint); break;
-        case 9: _drawEnvelope(canvas, strokePaint); break;
-        case 10: _drawFish(canvas, strokePaint); break;
-        case 11: _drawPlant(canvas, strokePaint, fillPaint); break;
+        case 0:
+          _drawPaw(canvas, strokePaint, fillPaint);
+          break;
+        case 1:
+          _drawCup(canvas, strokePaint);
+          break;
+        case 2:
+          _drawMochiFace(canvas, strokePaint);
+          break;
+        case 3:
+          _drawSparkle(canvas, strokePaint);
+          break;
+        case 4:
+          _drawStickyNote(canvas, strokePaint);
+          break;
+        case 5:
+          _drawHeart(canvas, strokePaint, fillPaint);
+          break;
+        case 6:
+          _drawPaperPlane(canvas, strokePaint);
+          break;
+        case 7:
+          _drawBobaCup(canvas, strokePaint);
+          break;
+        case 8:
+          _drawClock(canvas, strokePaint);
+          break;
+        case 9:
+          _drawEnvelope(canvas, strokePaint);
+          break;
+        case 10:
+          _drawFish(canvas, strokePaint);
+          break;
+        case 11:
+          _drawPlant(canvas, strokePaint, fillPaint);
+          break;
       }
 
       canvas.restore();
@@ -1802,7 +2881,10 @@ class _DoodleWallpaperPainter extends CustomPainter {
   }
 
   void _drawCup(Canvas canvas, Paint stroke) {
-    final rect = RRect.fromRectAndRadius(const Rect.fromLTRB(-6, -4, 6, 6), const Radius.circular(3));
+    final rect = RRect.fromRectAndRadius(
+      const Rect.fromLTRB(-6, -4, 6, 6),
+      const Radius.circular(3),
+    );
     canvas.drawRRect(rect, stroke);
     final handle = Path()
       ..moveTo(6, -2)
@@ -1862,7 +2944,10 @@ class _DoodleWallpaperPainter extends CustomPainter {
   }
 
   void _drawBobaCup(Canvas canvas, Paint stroke) {
-    final rect = RRect.fromRectAndRadius(const Rect.fromLTRB(-5, -6, 5, 6), const Radius.circular(2));
+    final rect = RRect.fromRectAndRadius(
+      const Rect.fromLTRB(-5, -6, 5, 6),
+      const Radius.circular(2),
+    );
     canvas.drawRRect(rect, stroke);
     // Straw
     canvas.drawLine(const Offset(0, -6), const Offset(2, -10), stroke);
@@ -1875,7 +2960,10 @@ class _DoodleWallpaperPainter extends CustomPainter {
   }
 
   void _drawEnvelope(Canvas canvas, Paint stroke) {
-    final rect = RRect.fromRectAndRadius(const Rect.fromLTRB(-7, -5, 7, 5), const Radius.circular(2));
+    final rect = RRect.fromRectAndRadius(
+      const Rect.fromLTRB(-7, -5, 7, 5),
+      const Radius.circular(2),
+    );
     canvas.drawRRect(rect, stroke);
     final flap = Path()
       ..moveTo(-7, -5)
@@ -1951,7 +3039,12 @@ class _BouncingDotsState extends State<_BouncingDots>
           mainAxisSize: MainAxisSize.min,
           children: List.generate(3, (index) {
             final delay = index * 0.2;
-            final double value = (math.sin((_controller.value * math.pi * 2) - (delay * math.pi)) + 1.0) / 2.0;
+            final double value =
+                (math.sin(
+                      (_controller.value * math.pi * 2) - (delay * math.pi),
+                    ) +
+                    1.0) /
+                2.0;
             return Container(
               margin: const EdgeInsets.symmetric(horizontal: 1.5),
               width: 5,

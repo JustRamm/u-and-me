@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -18,10 +19,7 @@ class MainNavigationScreen extends StatefulWidget {
   /// Leave as -1 (default) to restore the last active tab from SharedPreferences.
   final int initialIndex;
 
-  const MainNavigationScreen({
-    super.key,
-    this.initialIndex = -1,
-  });
+  const MainNavigationScreen({super.key, this.initialIndex = -1});
 
   @override
   State<MainNavigationScreen> createState() => _MainNavigationScreenState();
@@ -44,19 +42,24 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
   }
 
   void _listenForIncomingMessages() {
-    _messageSubscription = SupabaseService.instance.subscribeToAllIncomingMessages(
-      onNewMessage: (msgData) {
-        final senderName = msgData['sender_name'] ?? 'Teammate';
-        final content = msgData['content'] ?? 'Sent you a message';
-        final senderFirstName = senderName.toString().split(' ').first;
+    _messageSubscription = SupabaseService.instance
+        .subscribeToAllIncomingMessages(
+          onNewMessage: (msgData) async {
+            final senderName = (msgData['sender_name'] ?? 'Teammate').toString();
+            if (await SupabaseService.instance.isUserBlocked(senderName) ||
+                await SupabaseService.instance.isChatMuted(senderName)) {
+              return;
+            }
+            final content = msgData['content'] ?? 'Sent you a message';
+            final senderFirstName = senderName.split(' ').first;
 
-        PushNotificationService.instance.showNotification(
-          title: 'New Message from $senderFirstName',
-          body: content.toString(),
-          payload: 'chat_$senderName',
+            PushNotificationService.instance.showNotification(
+              title: 'New Message from $senderFirstName',
+              body: content.toString(),
+              payload: 'chat_$senderName',
+            );
+          },
         );
-      },
-    );
   }
 
   /// Scenario 8: If user was clocked in before a force-kill, greet them
@@ -74,11 +77,48 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
 
   void _listenForIncomingCalls() {
     _callSubscription = SupabaseService.instance.subscribeToIncomingCalls(
-      onIncomingCall: (callData) {
+      onIncomingCall: (callData) async {
         if (!mounted) return;
-        final callerName = callData['caller_name'] ?? 'Teammate';
+        final callerName = (callData['caller_name'] ?? 'Teammate').toString();
         final isVideo = callData['is_video'] ?? true;
         final callId = callData['id']?.toString() ?? '';
+
+        if (await SupabaseService.instance.isUserBlocked(callerName)) {
+          if (callId.isNotEmpty) {
+            SupabaseService.instance.updateCallStatus(
+              callId: callId,
+              status: 'rejected',
+            );
+          }
+          return;
+        }
+        if (!mounted) return;
+
+        String callerAvatar =
+            (callData['caller_avatar'] ??
+                    callData['avatar_url'] ??
+                    callData['avatar'] ??
+                    '')
+                .toString();
+        if (callerAvatar.isEmpty) {
+          try {
+            final teammates = await SupabaseService.instance
+                .getCompanyTeammates();
+            final match = teammates.firstWhere(
+              (t) =>
+                  (t['name'] as String? ?? '').trim().toLowerCase() ==
+                  callerName.trim().toLowerCase(),
+              orElse: () => {},
+            );
+            if (match.isNotEmpty) {
+              callerAvatar =
+                  (match['avatar_url'] as String? ??
+                          match['avatar'] as String? ??
+                          '')
+                      .trim();
+            }
+          } catch (_) {}
+        }
 
         // Show native phone system tray notification outside the app!
         if (callId.isNotEmpty) {
@@ -92,55 +132,173 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
         final ringtonePlayer = AudioPlayer();
         try {
           ringtonePlayer.setReleaseMode(ReleaseMode.loop);
-          ringtonePlayer.play(UrlSource('https://assets.mixkit.co/active_storage/sfx/1359/1359-preview.mp3'));
+          ringtonePlayer.play(
+            UrlSource(
+              'https://assets.mixkit.co/active_storage/sfx/1359/1359-preview.mp3',
+            ),
+          );
         } catch (e) {
           debugPrint('Error playing incoming call ringtone: $e');
         }
+
+        if (!mounted) return;
 
         showModalBottomSheet(
           context: context,
           isDismissible: false,
           enableDrag: false,
-          backgroundColor: const Color(0xFF171B2B),
+          backgroundColor: const Color(0xFFFAF8FF),
           shape: const RoundedRectangleBorder(
             borderRadius: BorderRadius.vertical(top: Radius.circular(32)),
           ),
           builder: (ctx) => Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                // Top handle bar
                 Container(
-                  padding: const EdgeInsets.all(20),
+                  width: 40,
+                  height: 4,
                   decoration: BoxDecoration(
-                    color: (isVideo ? const Color(0xFF95416C) : const Color(0xFFAB3500)).withValues(alpha: 0.15),
-                    shape: BoxShape.circle,
+                    color: const Color(0xFFDEE1F8),
+                    borderRadius: BorderRadius.circular(2),
                   ),
-                  child: Icon(
-                    isVideo ? Icons.videocam_rounded : Icons.phone_in_talk_rounded,
-                    color: isVideo ? const Color(0xFFFF99C8) : const Color(0xFFFF9E7A),
-                    size: 36,
+                ),
+                const SizedBox(height: 20),
+
+                // Caller Avatar DP with soft pulse ring
+                Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: Colors.white,
+                    border: Border.all(
+                      color: isVideo
+                          ? const Color(0xFFFF99C8)
+                          : const Color(0xFFFF6B35),
+                      width: 2.5,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color:
+                            (isVideo
+                                    ? const Color(0xFFFF99C8)
+                                    : const Color(0xFFFF6B35))
+                                .withValues(alpha: 0.2),
+                        blurRadius: 16,
+                        spreadRadius: 2,
+                      ),
+                    ],
+                  ),
+                  child: CircleAvatar(
+                    radius: 40,
+                    backgroundColor: const Color(0xFFFFDBD0),
+                    child:
+                        (callerAvatar.startsWith('http') ||
+                            (callerAvatar.isNotEmpty &&
+                                File(callerAvatar).existsSync()))
+                        ? ClipOval(
+                            child: callerAvatar.startsWith('http')
+                                ? Image.network(
+                                    callerAvatar,
+                                    fit: BoxFit.cover,
+                                    width: 80,
+                                    height: 80,
+                                    errorBuilder: (_, _, _) => Text(
+                                      callerName.isNotEmpty
+                                          ? callerName[0].toUpperCase()
+                                          : '?',
+                                      style: GoogleFonts.plusJakartaSans(
+                                        fontSize: 32,
+                                        fontWeight: FontWeight.w800,
+                                        color: const Color(0xFFAB3500),
+                                      ),
+                                    ),
+                                  )
+                                : Image.file(
+                                    File(callerAvatar),
+                                    fit: BoxFit.cover,
+                                    width: 80,
+                                    height: 80,
+                                    errorBuilder: (_, _, _) => Text(
+                                      callerName.isNotEmpty
+                                          ? callerName[0].toUpperCase()
+                                          : '?',
+                                      style: GoogleFonts.plusJakartaSans(
+                                        fontSize: 32,
+                                        fontWeight: FontWeight.w800,
+                                        color: const Color(0xFFAB3500),
+                                      ),
+                                    ),
+                                  ),
+                          )
+                        : Text(
+                            callerName.isNotEmpty
+                                ? callerName[0].toUpperCase()
+                                : '?',
+                            style: GoogleFonts.plusJakartaSans(
+                              fontSize: 32,
+                              fontWeight: FontWeight.w800,
+                              color: const Color(0xFFAB3500),
+                            ),
+                          ),
                   ),
                 ),
                 const SizedBox(height: 16),
-                Text(
-                  isVideo ? 'Incoming Video Call' : 'Incoming Voice Call',
-                  style: GoogleFonts.plusJakartaSans(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                    color: const Color(0xFF9CA3AF),
+
+                // Call type pill badge
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isVideo
+                        ? const Color(0xFFFFF0F7)
+                        : const Color(0xFFFFF0EB),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        isVideo
+                            ? Icons.videocam_rounded
+                            : Icons.phone_in_talk_rounded,
+                        color: isVideo
+                            ? const Color(0xFF95416C)
+                            : const Color(0xFFFF6B35),
+                        size: 16,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        isVideo ? 'Incoming Video Call' : 'Incoming Voice Call',
+                        style: GoogleFonts.plusJakartaSans(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: isVideo
+                              ? const Color(0xFF95416C)
+                              : const Color(0xFFFF6B35),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 10),
+
+                // Caller Name
                 Text(
                   callerName,
                   style: GoogleFonts.plusJakartaSans(
                     fontSize: 22,
                     fontWeight: FontWeight.w800,
-                    color: Colors.white,
+                    color: const Color(0xFF2D3142),
                   ),
                 ),
                 const SizedBox(height: 28),
+
+                // Accept & Decline Buttons
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                   children: [
@@ -149,25 +307,49 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
                         ringtonePlayer.stop();
                         ringtonePlayer.dispose();
                         if (callId.isNotEmpty) {
-                          PushNotificationService.instance.cancelCallNotification(callId);
+                          PushNotificationService.instance
+                              .cancelCallNotification(callId);
                         }
-                        SupabaseService.instance.updateCallStatus(callId: callId, status: 'rejected');
+                        SupabaseService.instance.updateCallStatus(
+                          callId: callId,
+                          status: 'rejected',
+                        );
                         Navigator.pop(ctx);
                       },
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Container(
-                            width: 64,
-                            height: 64,
-                            decoration: const BoxDecoration(
-                              color: Color(0xFFDC2626),
+                            width: 60,
+                            height: 60,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFDC2626),
                               shape: BoxShape.circle,
+                              boxShadow: [
+                                BoxShadow(
+                                  color: const Color(
+                                    0xFFDC2626,
+                                  ).withValues(alpha: 0.3),
+                                  blurRadius: 12,
+                                  offset: const Offset(0, 4),
+                                ),
+                              ],
                             ),
-                            child: const Icon(Icons.call_end_rounded, color: Colors.white, size: 30),
+                            child: const Icon(
+                              Icons.call_end_rounded,
+                              color: Colors.white,
+                              size: 28,
+                            ),
                           ),
                           const SizedBox(height: 8),
-                          Text('Decline', style: GoogleFonts.plusJakartaSans(color: Colors.redAccent, fontSize: 13, fontWeight: FontWeight.w700)),
+                          Text(
+                            'Decline',
+                            style: GoogleFonts.plusJakartaSans(
+                              color: const Color(0xFFDC2626),
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
                         ],
                       ),
                     ),
@@ -176,9 +358,13 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
                         ringtonePlayer.stop();
                         ringtonePlayer.dispose();
                         if (callId.isNotEmpty) {
-                          PushNotificationService.instance.cancelCallNotification(callId);
+                          PushNotificationService.instance
+                              .cancelCallNotification(callId);
                         }
-                        SupabaseService.instance.updateCallStatus(callId: callId, status: 'accepted');
+                        SupabaseService.instance.updateCallStatus(
+                          callId: callId,
+                          status: 'accepted',
+                        );
                         Navigator.pop(ctx);
                         Navigator.push(
                           context,
@@ -187,6 +373,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
                               teammate: {
                                 'name': callerName,
                                 'role': 'Teammate',
+                                'avatar': callerAvatar,
                               },
                               isVideoCall: isVideo,
                               isIncoming: true,
@@ -199,21 +386,44 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Container(
-                            width: 64,
-                            height: 64,
-                            decoration: const BoxDecoration(
-                              color: Color(0xFF10B981),
+                            width: 60,
+                            height: 60,
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF10B981),
                               shape: BoxShape.circle,
+                              boxShadow: [
+                                BoxShadow(
+                                  color: const Color(
+                                    0xFF10B981,
+                                  ).withValues(alpha: 0.3),
+                                  blurRadius: 12,
+                                  offset: const Offset(0, 4),
+                                ),
+                              ],
                             ),
-                            child: Icon(isVideo ? Icons.videocam_rounded : Icons.call_rounded, color: Colors.white, size: 30),
+                            child: Icon(
+                              isVideo
+                                  ? Icons.videocam_rounded
+                                  : Icons.call_rounded,
+                              color: Colors.white,
+                              size: 28,
+                            ),
                           ),
                           const SizedBox(height: 8),
-                          Text('Accept', style: GoogleFonts.plusJakartaSans(color: const Color(0xFF10B981), fontSize: 13, fontWeight: FontWeight.w700)),
+                          Text(
+                            'Accept',
+                            style: GoogleFonts.plusJakartaSans(
+                              color: const Color(0xFF10B981),
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
                         ],
                       ),
                     ),
                   ],
                 ),
+                const SizedBox(height: 12),
               ],
             ),
           ),
@@ -246,10 +456,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
       backgroundColor: const Color(0xFFFAF9F8),
       body: Stack(
         children: [
-          IndexedStack(
-            index: _currentIndex,
-            children: _screens,
-          ),
+          IndexedStack(index: _currentIndex, children: _screens),
 
           // ── Scenario 8: Shift Restored Banner ─────────────────────────────
           if (_showShiftRestoredBanner)
@@ -263,7 +470,10 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
                 child: Material(
                   color: Colors.transparent,
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
                     decoration: BoxDecoration(
                       color: const Color(0xFF10B981).withValues(alpha: 0.96),
                       borderRadius: BorderRadius.circular(16),
@@ -277,7 +487,11 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
                     ),
                     child: Row(
                       children: [
-                        const Icon(Icons.restore_rounded, color: Colors.white, size: 20),
+                        const Icon(
+                          Icons.restore_rounded,
+                          color: Colors.white,
+                          size: 20,
+                        ),
                         const SizedBox(width: 12),
                         Expanded(
                           child: Text(
@@ -290,8 +504,13 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
                           ),
                         ),
                         GestureDetector(
-                          onTap: () => setState(() => _showShiftRestoredBanner = false),
-                          child: const Icon(Icons.close_rounded, color: Colors.white70, size: 18),
+                          onTap: () =>
+                              setState(() => _showShiftRestoredBanner = false),
+                          child: const Icon(
+                            Icons.close_rounded,
+                            color: Colors.white70,
+                            size: 18,
+                          ),
                         ),
                       ],
                     ),

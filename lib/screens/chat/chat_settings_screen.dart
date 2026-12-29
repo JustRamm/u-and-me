@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import '../../services/supabase_service.dart';
 import '../../theme/app_theme.dart';
 
@@ -26,23 +25,24 @@ class _ChatSettingsScreenState extends State<ChatSettingsScreen> {
 
   Future<void> _loadSettings() async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final partnerName = widget.teammate['name'] ?? 'Teammate';
+      final partnerName = (widget.teammate['name'] ?? 'Teammate').toString();
+      final muted = await SupabaseService.instance.isChatMuted(partnerName);
+      final blocked = await SupabaseService.instance.isUserBlocked(partnerName);
+      if (!mounted) return;
       setState(() {
-        _isMuted = prefs.getBool('mute_chat_$partnerName') ?? false;
-        _isBlocked = prefs.getBool('block_chat_$partnerName') ?? false;
+        _isMuted = muted;
+        _isBlocked = blocked;
         _isLoading = false;
       });
     } catch (e) {
       debugPrint('Error loading chat settings: $e');
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
   Future<void> _toggleMute(bool value) async {
-    final prefs = await SharedPreferences.getInstance();
-    final partnerName = widget.teammate['name'] ?? 'Teammate';
-    await prefs.setBool('mute_chat_$partnerName', value);
+    final partnerName = (widget.teammate['name'] ?? 'Teammate').toString();
+    await SupabaseService.instance.setChatMuted(partnerName, value);
     if (!mounted) return;
     setState(() {
       _isMuted = value;
@@ -57,10 +57,9 @@ class _ChatSettingsScreenState extends State<ChatSettingsScreen> {
   }
 
   Future<void> _toggleBlock() async {
-    final prefs = await SharedPreferences.getInstance();
-    final partnerName = widget.teammate['name'] ?? 'Teammate';
+    final partnerName = (widget.teammate['name'] ?? 'Teammate').toString();
     final newValue = !_isBlocked;
-    await prefs.setBool('block_chat_$partnerName', newValue);
+    await SupabaseService.instance.setUserBlocked(partnerName, newValue);
     if (!mounted) return;
     setState(() {
       _isBlocked = newValue;

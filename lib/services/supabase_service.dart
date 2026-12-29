@@ -7,6 +7,7 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'user_preferences_store.dart';
 
 class SupabaseService {
@@ -388,37 +389,39 @@ class SupabaseService {
           .select('company_id')
           .eq('id', user.id)
           .maybeSingle();
-      if (profileRes == null || profileRes['company_id'] == null) {
-        return [];
-      }
-      final companyId = profileRes['company_id'];
+      final String? companyId = profileRes?['company_id'] as String?;
 
-      final res = await client
+      dynamic query = client
           .from('profiles')
-          .select('id, name, email, job_title, department, avatar_url, is_clocked_in, is_on_break, is_leader, role_type, company_id')
-          .eq('company_id', companyId)
-          .order('name', ascending: true);
+          .select('id, name, email, job_title, department, avatar_url, is_clocked_in, is_on_break, is_leader, role_type, company_id');
 
+      if (companyId != null && companyId.isNotEmpty) {
+        query = query.eq('company_id', companyId);
+      }
+
+      final res = await query.order('name', ascending: true);
       final List<Map<String, dynamic>> profilesList = List<Map<String, dynamic>>.from(res);
 
-      // Query active work sessions for clocked-in teammates to populate location_name dynamically
+      // Query active work sessions for all employees to guarantee 100% accurate live clock-in status
       for (var emp in profilesList) {
-        if (emp['is_clocked_in'] == true) {
-          try {
-            final activeSession = await client
-                .from('work_sessions')
-                .select('clock_in_location_name')
-                .eq('user_id', emp['id'])
-                .eq('status', 'active')
-                .order('clock_in_time', ascending: false)
-                .limit(1)
-                .maybeSingle();
-            if (activeSession != null) {
+        try {
+          final activeSession = await client
+              .from('work_sessions')
+              .select('clock_in_location_name, clock_in_time')
+              .eq('user_id', emp['id'])
+              .eq('status', 'active')
+              .order('clock_in_time', ascending: false)
+              .limit(1)
+              .maybeSingle();
+
+          if (activeSession != null) {
+            emp['is_clocked_in'] = true;
+            if (activeSession['clock_in_location_name'] != null) {
               emp['location_name'] = activeSession['clock_in_location_name'];
             }
-          } catch (e) {
-            debugPrint('Error loading active session for teammate location: $e');
           }
+        } catch (e) {
+          debugPrint('Error checking active work session for ${emp['name']}: $e');
         }
       }
 
@@ -1164,6 +1167,53 @@ class SupabaseService {
     }
   }
 
+  // Mochi - Save User Insights across conversations (traits, hobbies, likes, dislikes, behavior)
+  Future<void> saveMochiUserInsights({
+    required String characterTraits,
+    required String hobbies,
+    required String likes,
+    required String dislikes,
+    required String behavioralSummary,
+  }) async {
+    await init();
+    final user = currentUser;
+    final String uid = user?.id ?? UserPreferencesStore.getUserId();
+    if (uid.isEmpty) return;
+
+    try {
+      await client.from('mochi_user_insights').upsert({
+        'user_id': uid,
+        'character_traits': characterTraits,
+        'hobbies': hobbies,
+        'likes': likes,
+        'dislikes': dislikes,
+        'behavioral_summary': behavioralSummary,
+        'updated_at': DateTime.now().toIso8601String(),
+      });
+    } catch (e) {
+      debugPrint('[Mochi] saveMochiUserInsights error (table or network): $e');
+    }
+  }
+
+  // Mochi - Fetch User Insights across conversations
+  Future<Map<String, dynamic>?> getMochiUserInsights() async {
+    await init();
+    final user = currentUser;
+    final String uid = user?.id ?? UserPreferencesStore.getUserId();
+    if (uid.isEmpty) return null;
+
+    try {
+      final res = await client
+          .from('mochi_user_insights')
+          .select()
+          .eq('user_id', uid)
+          .maybeSingle();
+      return res;
+    } catch (e) {
+      debugPrint('[Mochi] getMochiUserInsights error: $e');
+      return null;
+    }
+  }
 
   // 12. Direct Messages - Fetch & Send
   Future<List<Map<String, dynamic>>> getDirectMessages() async {
@@ -1469,11 +1519,14 @@ class SupabaseService {
       } catch (_) {}
     }
 
+    final callerAvatar = UserPreferencesStore.getUserAvatarUrl() ?? '';
+
     final Map<String, dynamic> payload = {
       'caller_name': effectiveCallerName,
       'is_video': isVideo,
       'status': 'ringing',
     };
+    if (callerAvatar.isNotEmpty) payload['caller_avatar'] = callerAvatar;
     if (validCallerId != null) payload['caller_id'] = validCallerId;
     if (validReceiverId != null) payload['receiver_id'] = validReceiverId;
 
@@ -1750,6 +1803,57 @@ class SupabaseService {
         .subscribe();
 
     return channel;
+  }
+
+  // Chat Mute & Block Persistence (local SharedPreferences + Supabase Auth user metadata)
+  Future<bool> isChatMuted(String partnerName) async {
+    final clean = partnerName.trim();
+    final prefs = await SharedPreferences.getInstance();
+    final local = prefs.getBool('mute_chat_$clean');
+    if (local != null) return local;
+    final meta = currentUser?.userMetadata?['muted_chats'];
+    if (meta is List) {
+      return meta.map((e) => e.toString().toLowerCase()).contains(clean.toLowerCase());
+    }
+    return false;
+  }
+
+  Future<void> setChatMuted(String partnerName, bool muted) async {
+    final clean = partnerName.trim();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('mute_chat_$clean', muted);
+    try {
+      final raw = currentUser?.userMetadata?['muted_chats'];
+      final list = raw is List ? raw.map((e) => e.toString()).toList() : <String>[];
+      list.removeWhere((e) => e.toLowerCase() == clean.toLowerCase());
+      if (muted) list.add(clean);
+      await client.auth.updateUser(UserAttributes(data: {'muted_chats': list}));
+    } catch (_) {}
+  }
+
+  Future<bool> isUserBlocked(String partnerName) async {
+    final clean = partnerName.trim();
+    final prefs = await SharedPreferences.getInstance();
+    final local = prefs.getBool('block_chat_$clean');
+    if (local != null) return local;
+    final meta = currentUser?.userMetadata?['blocked_users'];
+    if (meta is List) {
+      return meta.map((e) => e.toString().toLowerCase()).contains(clean.toLowerCase());
+    }
+    return false;
+  }
+
+  Future<void> setUserBlocked(String partnerName, bool blocked) async {
+    final clean = partnerName.trim();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('block_chat_$clean', blocked);
+    try {
+      final raw = currentUser?.userMetadata?['blocked_users'];
+      final list = raw is List ? raw.map((e) => e.toString()).toList() : <String>[];
+      list.removeWhere((e) => e.toLowerCase() == clean.toLowerCase());
+      if (blocked) list.add(clean);
+      await client.auth.updateUser(UserAttributes(data: {'blocked_users': list}));
+    } catch (_) {}
   }
 
   // Sign out (global scope: invalidates all concurrent sessions on other devices)

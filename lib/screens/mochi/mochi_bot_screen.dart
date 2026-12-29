@@ -45,7 +45,45 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
   String _cbtTrendSummary = '';
   String _lifeContextSummary = '';
   String _openThreadsSummary = '';
+  String _userInsightsSummary = '';
   int _consecutiveByeCount = 0;
+
+  List<Map<String, dynamic>>? _cachedNglNotes;
+  List<Map<String, dynamic>>? _cachedHeroNoms;
+  DateTime? _lastCacheFetchTime;
+
+  Future<List<Map<String, dynamic>>> _getNglNotesCached() async {
+    if (_cachedNglNotes != null &&
+        _lastCacheFetchTime != null &&
+        DateTime.now().difference(_lastCacheFetchTime!).inSeconds < 60) {
+      return _cachedNglNotes!;
+    }
+    try {
+      _cachedNglNotes = await SupabaseService.instance.getNglJarMessages();
+      _lastCacheFetchTime = DateTime.now();
+      return _cachedNglNotes!;
+    } catch (_) {
+      return _cachedNglNotes ?? [];
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> _getWeeklyHeroCached() async {
+    if (_cachedHeroNoms != null &&
+        _lastCacheFetchTime != null &&
+        DateTime.now().difference(_lastCacheFetchTime!).inSeconds < 60) {
+      return _cachedHeroNoms!;
+    }
+    try {
+      _cachedHeroNoms =
+          await SupabaseService.instance.getWeeklyHeroNominations();
+      _lastCacheFetchTime = DateTime.now();
+      return _cachedHeroNoms!;
+    } catch (_) {
+      return _cachedHeroNoms ?? [];
+    }
+  }
+
+
 
   bool _isGoodbyeText(String text) {
     final lower = text.toLowerCase().trim();
@@ -91,7 +129,7 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
       if (_messageDebounceTimer != null && _messageDebounceTimer!.isActive) {
         _messageDebounceTimer?.cancel();
         _messageDebounceTimer = Timer(
-          const Duration(milliseconds: 3000),
+          const Duration(milliseconds: 400),
           _processCombinedUserBurst,
         );
       }
@@ -200,13 +238,31 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
       _roleKnowledgeHint = _promptService.buildRoleKnowledgeHint(role);
     });
 
-    // Load persistent cross-session life context and open threads
+    // Load persistent cross-session life context, open threads, and Supabase user insights
     final lifeCtx = await UserPreferencesStore.getMochiLifeContextSummary();
     final openThreads = await UserPreferencesStore.getMochiOpenThreadsSummary();
+
+    // Hydrate remote insights from Supabase if available
+    try {
+      final remoteInsights = await SupabaseService.instance.getMochiUserInsights();
+      if (remoteInsights != null && remoteInsights.isNotEmpty) {
+        await UserPreferencesStore.saveMochiUserInsights(
+          characterTraits: remoteInsights['character_traits'] ?? '',
+          hobbies: remoteInsights['hobbies'] ?? '',
+          likes: remoteInsights['likes'] ?? '',
+          dislikes: remoteInsights['dislikes'] ?? '',
+          behavioralSummary: remoteInsights['behavioral_summary'] ?? '',
+        );
+      }
+    } catch (_) {}
+
+    final insightsSum = await UserPreferencesStore.getMochiUserInsightsSummary();
+
     if (mounted) {
       setState(() {
         _lifeContextSummary = lifeCtx;
         _openThreadsSummary = openThreads;
+        _userInsightsSummary = insightsSum;
       });
     }
   }
@@ -434,7 +490,7 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
     // Cancel existing debounce timer if active, and restart 2.6s pause window
     _messageDebounceTimer?.cancel();
     _messageDebounceTimer = Timer(
-      const Duration(milliseconds: 2600),
+      const Duration(milliseconds: 400),
       _processCombinedUserBurst,
     );
   }
@@ -478,12 +534,8 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
       try {
         final results = await Future.wait([
           _analyzeIntentWithGemini(text),
-          SupabaseService.instance.getNglJarMessages().catchError(
-            (_) => <Map<String, dynamic>>[],
-          ),
-          SupabaseService.instance.getWeeklyHeroNominations().catchError(
-            (_) => <Map<String, dynamic>>[],
-          ),
+          _getNglNotesCached(),
+          _getWeeklyHeroCached(),
         ]);
 
         intentAnalysis = results[0] as MochiIntentAnalysis;
@@ -628,7 +680,7 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
             _isTyping = true;
           });
           _scrollToBottom();
-          await Future.delayed(const Duration(seconds: 1));
+          await Future.delayed(const Duration(milliseconds: 250));
           if (!mounted || _currentSessionId != sessionForThisRequest) return;
           setState(() {
             _isTyping = false;
@@ -666,7 +718,7 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
             _isTyping = true;
           });
           _scrollToBottom();
-          await Future.delayed(const Duration(seconds: 1));
+          await Future.delayed(const Duration(milliseconds: 250));
           if (!mounted) return;
           setState(() {
             _isTyping = false;
@@ -680,6 +732,54 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
     final lower = userText.trim().toLowerCase();
     final name = UserPreferencesStore.getUserName();
     final firstName = name.isNotEmpty ? name.split(' ').first : '';
+
+    // Self-Reflection ("tell me about me", "what do you think about me", "what do u know about me")
+    if (lower.contains('tell me about me') ||
+        lower.contains('what do you think about me') ||
+        lower.contains('what do u think about me') ||
+        lower.contains('what do you know about me') ||
+        lower.contains('what do u know about me') ||
+        lower.contains('who am i to you')) {
+      final namePart = firstName.isNotEmpty ? firstName : 'my friend';
+      final insights = _userInsightsSummary.isNotEmpty
+          ? _userInsightsSummary
+          : 'you care deeply, work hard, and have so much heart!';
+      final fallbacks = [
+        "Ooh, holding up the mirror for $namePart? 🌸 From all our chats, here's what I know: $insights You're genuinely one of my favorite people to talk to! 💙",
+        "Aah... let's talk about you, $namePart! 🪞 Based on our sessions together: $insights You carry a lot on your shoulders, but you've got so much resilience and warmth.",
+        "Holding up the Mochi mirror! ✨ $namePart, here's my takeaway from our chats: $insights You're constantly growing and pushing forward. Proud of you!"
+      ];
+      final idx = (userText.hashCode.abs()) % fallbacks.length;
+      return fallbacks[idx];
+    }
+
+    // Developer Abiram Lore (Dynamic non-repetitive responses)
+    if (lower.contains('abiram') ||
+        lower.contains('who is abiram') ||
+        lower.contains('who built you') ||
+        lower.contains('who created you')) {
+      final fallbacks = [
+        "Abiram is the absolute wizard lead developer who built me! 👨‍💻 He poured so much late-night code, endless coffee, and heart into designing my squishy soul and logic. I constantly have to remind him to stop debugging Flutter at 3 AM and sleep! 😭☕",
+        "Ah, Abiram! He's my creator and lead developer 🚀 — the guy who coded my listening ears, squishy design, and Happy Desk app logic. Super brilliant guy, though he practically lives on caffeine and midnight Git commits! 💻✨",
+        "Abiram is the brilliant developer behind my entire existence! 🌸 He built me with tons of passion to be a genuine companion for workplace wellness. He's always polishing my code to make sure I'm the best companion possible!"
+      ];
+      final idx = (userText.hashCode.abs()) % fallbacks.length;
+      return fallbacks[idx];
+    }
+
+    // Mind Empowered Lore (Dynamic non-repetitive responses)
+    if (lower.contains('mind empowered') ||
+        lower.contains('mindempowered') ||
+        lower.contains('what is mind empowered')) {
+      final fallbacks = [
+        "Mind Empowered is the amazing non-profit organization (founded by Maya Menon & Sreela Menon) behind Happy Desk and U & ME! 🌟 They're dedicated to youth empowerment, mental health awareness, emotional resilience, and creating anti-stigma safe spaces for Gen-Z across India.",
+        "Mind Empowered is a wonderful India-based charitable trust focused on youth mental health, emotional wellness, and empowerment! 🌸 They run incredible programs like 'Voice Your Worries' and 'Women Empowered' (WE) to support young people.",
+        "Mind Empowered is the non-profit organization driving our mission! Founded by Maya Menon and Sreela Menon, they create safe spaces, webinars, anti-stigma campaigns, and youth festivals (like Dhriti) to empower everyone emotionally!"
+      ];
+      final idx = (userText.hashCode.abs()) % fallbacks.length;
+      return fallbacks[idx];
+    }
+
 
     // Gratitude & Thank You
     if (lower.contains('thankyou') ||
@@ -1261,6 +1361,40 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
   Future<MochiIntentAnalysis> _analyzeIntentWithGemini(
     String userPrompt,
   ) async {
+    final lowerPrompt = userPrompt.trim().toLowerCase();
+    if (_isGoodbyeText(userPrompt)) {
+      return const MochiIntentAnalysis(
+        isOffTopic: false,
+        primaryIntent: 'farewell',
+        isGoodbye: true,
+        reasoning: 'Fast local goodbye match',
+      );
+    }
+    if (lowerPrompt.contains('breathing') || lowerPrompt.contains('box breathing')) {
+      return const MochiIntentAnalysis(
+        isOffTopic: false,
+        primaryIntent: 'breathing_needed',
+        actionTrigger: 'breathing',
+        reasoning: 'Fast local breathing match',
+      );
+    }
+    if (lowerPrompt.contains('stretch') || lowerPrompt.contains('stretches')) {
+      return const MochiIntentAnalysis(
+        isOffTopic: false,
+        primaryIntent: 'desk_stretches',
+        actionTrigger: 'stretches',
+        reasoning: 'Fast local stretch match',
+      );
+    }
+    if (lowerPrompt.contains('reframe') || lowerPrompt.contains('examine evidence')) {
+      return const MochiIntentAnalysis(
+        isOffTopic: false,
+        primaryIntent: 'cbt_reframe',
+        actionTrigger: 'cbt_reframe',
+        reasoning: 'Fast local CBT match',
+      );
+    }
+
     await _promptService.ensureLoaded();
 
     final recentHistory = _messages.length > 6
@@ -1287,8 +1421,8 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
         },
       ],
       "generationConfig": {
-        "temperature": 0.2,
-        "maxOutputTokens": 400,
+        "temperature": 0.1,
+        "maxOutputTokens": 120,
         "responseMimeType": "application/json",
       },
     };
@@ -1296,7 +1430,7 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
     try {
       final response = await _postGeminiWithFailover(
         payload,
-        timeout: const Duration(seconds: 6),
+        timeout: const Duration(milliseconds: 1500),
       );
 
       if (response != null && response.statusCode == 200) {
@@ -1310,7 +1444,7 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
         }
       }
     } catch (e) {
-      debugPrint('Error performing Step 1 Gemini intent analysis: $e');
+      debugPrint('Step 1 Gemini intent analysis note: $e');
     }
 
     return MochiIntentAnalysis.fallback(userPrompt);
@@ -1335,6 +1469,11 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
     final isGoodbye = intentAnalysis?.isGoodbye ?? _isGoodbyeText(userPrompt);
     if (isGoodbye) {
       _consecutiveByeCount++;
+      // Trigger background analysis of user behavior, character traits, hobbies, likes/dislikes -> Supabase
+      final turns = _messages
+          .map((m) => MochiChatTurn(text: m.text, isUser: m.isUser))
+          .toList();
+      MochiMemoryService.instance.analyzeAndUpdateUserInsights(messages: turns);
     } else {
       _consecutiveByeCount = 0;
     }
@@ -1362,19 +1501,22 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
       openThreadsSummary: _openThreadsSummary.isNotEmpty
           ? _openThreadsSummary
           : null,
+      userInsightsSummary: _userInsightsSummary.isNotEmpty
+          ? _userInsightsSummary
+          : null,
       consecutiveByeCount: _consecutiveByeCount,
     );
 
     final systemInstruction =
         "$baseSystemInstruction\n\nCRITICAL CONCISENESS & ANTI-BOT RULE: Be direct, genuine, and concise (1-2 short paragraphs max). DO NOT use repetitive filler phrases like 'Mochi is listening', 'I'm right here with you', 'I hear where you're coming from', or forced AI validation preambles. Speak naturally like a real human friend.";
 
-    // Build multi-turn chat history.
+    // Build multi-turn chat history (up to 30 items for full intra-convo memory context)
     final List<Map<String, dynamic>> contents = [];
     final allPriorMessages = _messages.length > 1
         ? _messages.sublist(0, _messages.length - 1)
         : <_ChatMessage>[];
-    final history = allPriorMessages.length > 8
-        ? allPriorMessages.sublist(allPriorMessages.length - 8)
+    final history = allPriorMessages.length > 30
+        ? allPriorMessages.sublist(allPriorMessages.length - 30)
         : List<_ChatMessage>.from(allPriorMessages);
 
     for (var msg in history) {
@@ -1434,16 +1576,27 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
       }
 
       debugPrint(
-        'Mochi primary failover exhausted, trying single-turn prompt...',
+        'Mochi primary failover exhausted, trying single-turn prompt with transcript context...',
       );
 
-      // Fallback 1: Single Turn Failover across models
+      // Fallback 1: Single Turn Failover across models with recent transcript context
+      final recentTranscript = _messages.length > 1
+          ? _messages
+                .sublist(0, _messages.length - 1)
+                .take(12)
+                .map((m) => '${m.isUser ? "User" : "Mochi"}: ${m.text}')
+                .join('\n')
+          : '';
+      final contextBlock = recentTranscript.isNotEmpty
+          ? '\n\nRecent Conversation Transcript:\n$recentTranscript\n\n'
+          : '\n\n';
+
       final singleTurnPayload = {
         "contents": [
           {
             "role": "user",
             "parts": [
-              {"text": "$systemInstruction\n\nUser Query: $userPrompt"},
+              {"text": "$systemInstruction$contextBlock User Query: $userPrompt"},
             ],
           },
         ],
@@ -2435,28 +2588,6 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
     );
   }
 
-  String _selectOreoSvgForText(String text) {
-    final lower = text.toLowerCase();
-    if (lower.contains('sleep') || lower.contains('nap') || lower.contains('tired') || lower.contains('zzz')) {
-      return 'assets/oreo/oreo_sleeping.svg';
-    }
-    if (lower.contains('walk') || lower.contains('stroll') || lower.contains('paws')) {
-      return 'assets/oreo/oreo_walking.svg';
-    }
-    if (lower.contains('laptop') || lower.contains('work') || lower.contains('typing') || lower.contains('code')) {
-      return 'assets/oreo/oreo_typing_laptop.svg';
-    }
-    if (lower.contains('stretch') || lower.contains('morning')) {
-      return 'assets/oreo/oreo_stretching.svg';
-    }
-    if (lower.contains('wave') || lower.contains('hello') || lower.contains('hi')) {
-      return 'assets/oreo/oreo_waving.svg';
-    }
-    if (lower.contains('eat') || lower.contains('nom') || lower.contains('snack')) {
-      return 'assets/oreo/oreo_eating.svg';
-    }
-    return 'assets/oreo/oreo_cat.svg';
-  }
 
   Widget _buildMessageBubble(_ChatMessage message, {bool showAvatar = true}) {
     final text = message.text.replaceAll('[OREO_CAT]', '').trim();
@@ -2518,20 +2649,7 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
               (message.text.contains('[OREO_CAT]') ||
                   message.text.toLowerCase().contains('oreo'))) ...[
             const SizedBox(height: 10),
-            Container(
-              height: 120,
-              width: 120,
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: const Color(0xFFFFF0EB),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: const Color(0xFFFFDBD0)),
-              ),
-              child: SvgPicture.asset(
-                _selectOreoSvgForText(message.text),
-                fit: BoxFit.contain,
-              ),
-            ),
+            _AnimatedOreoCatWidget(text: message.text),
           ],
           if (!message.isUser && message.actionType != null) ...[
             const SizedBox(height: 12),
@@ -2675,7 +2793,7 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
           children: [
             showAvatar
                 ? Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.only(bottom: 6),
                     child: SvgPicture.asset(
                       _currentMochiAvatar,
                       width: 32,
@@ -3086,3 +3204,197 @@ class _MochiDoodleWallpaperPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
+
+class _AnimatedOreoCatWidget extends StatefulWidget {
+  final String text;
+  const _AnimatedOreoCatWidget({required this.text});
+
+  @override
+  State<_AnimatedOreoCatWidget> createState() => _AnimatedOreoCatWidgetState();
+}
+
+class _AnimatedOreoCatWidgetState extends State<_AnimatedOreoCatWidget>
+    with SingleTickerProviderStateMixin {
+  late AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1800),
+    )..repeat(reverse: true);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  String _selectOreoSvg(String text) {
+    final lower = text.toLowerCase();
+    if (lower.contains('sleep') ||
+        lower.contains('nap') ||
+        lower.contains('tired') ||
+        lower.contains('zzz') ||
+        lower.contains('night')) {
+      return 'assets/oreo/oreo_sleeping.svg';
+    }
+    if (lower.contains('walk') ||
+        lower.contains('stroll') ||
+        lower.contains('paws') ||
+        lower.contains('explore')) {
+      return 'assets/oreo/oreo_walking.svg';
+    }
+    if (lower.contains('stretch') ||
+        lower.contains('morning') ||
+        lower.contains('yawn') ||
+        lower.contains('exercise')) {
+      return 'assets/oreo/oreo_stretching.svg';
+    }
+    if (lower.contains('eat') ||
+        lower.contains('nom') ||
+        lower.contains('snack') ||
+        lower.contains('food') ||
+        lower.contains('treat')) {
+      return 'assets/oreo/oreo_eating.svg';
+    }
+    return 'assets/oreo/oreo_cat.svg';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final svgAsset = _selectOreoSvg(widget.text);
+    final isSleeping = svgAsset.contains('sleeping');
+    final isWalking = svgAsset.contains('walking');
+    final isStretching = svgAsset.contains('stretching');
+    final isEating = svgAsset.contains('eating');
+
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, child) {
+        final val = _controller.value; // 0.0 -> 1.0 -> 0.0
+
+        double scaleX = 1.0;
+        double scaleY = 1.0;
+        double rotation = 0.0;
+        double translateY = 0.0;
+        double translateX = 0.0;
+
+        if (isWalking) {
+          // Walking trotting animation: leg-step stride, vertical bobbing, and step tilt
+          translateY = math.sin(val * math.pi * 2) * 3.5;
+          translateX = (val - 0.5) * 6.0;
+          rotation = (val - 0.5) * 0.08; // Step tilt
+          scaleX = 1.0 + (val * 0.03);
+        } else if (isSleeping) {
+          // Sleeping deep breathing: gentle container scale expansion & rhythmic rise/fall
+          scaleX = 1.0 + (val * 0.05); // Enlarges bubble/cat slowly
+          scaleY = 1.0 + (val * 0.04);
+          translateY = (1.0 - val) * 2.0;
+        } else if (isStretching) {
+          // Stretching legs & tail: long body stretch extension along X, arching downward
+          scaleX = 1.0 + (val * 0.09); // Extends legs & body horizontally
+          scaleY = 1.0 - (val * 0.05); // Arch down
+          rotation = (val - 0.5) * 0.06; // Tail / leg wag
+          translateY = val * 2.5;
+        } else if (isEating) {
+          // Eating munching head bob: quick happy munching bounce
+          translateY = math.sin(val * math.pi * 4) * 2.5;
+          scaleY = 1.0 + (val * 0.04);
+        } else {
+          // Idle breathing
+          translateY = math.sin(val * math.pi) * 2.0;
+          scaleX = 1.0 + (val * 0.02);
+        }
+
+        return Container(
+          height: 130,
+          width: 140,
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: const Color(0xFFFFF0EB),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: const Color(0xFFFFDBD0), width: 1.5),
+            boxShadow: [
+              BoxShadow(
+                color: const Color(0xFFAB3500).withValues(alpha: 0.06),
+                blurRadius: 10,
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              // Animated Oreo Cat SVG
+              Transform.translate(
+                offset: Offset(translateX, translateY),
+                child: Transform.rotate(
+                  angle: rotation,
+                  child: Transform.scale(
+                    scaleX: scaleX,
+                    scaleY: scaleY,
+                    child: SvgPicture.asset(
+                      svgAsset,
+                      fit: BoxFit.contain,
+                      placeholderBuilder: (context) => SvgPicture.asset(
+                        'assets/oreo/oreo_cat.svg',
+                        fit: BoxFit.contain,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+
+              // Animated Floating Zzz's overlay for sleeping cat 💤
+              if (isSleeping)
+                Positioned(
+                  top: 6 - (val * 12),
+                  right: 14 + (val * 8),
+                  child: Opacity(
+                    opacity: math.sin(val * math.pi).clamp(0.2, 1.0),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          '💤',
+                          style: TextStyle(
+                            fontSize: 14 + (val * 6),
+                          ),
+                        ),
+                        Text(
+                          'zzz',
+                          style: GoogleFonts.plusJakartaSans(
+                            fontSize: 10 + (val * 4),
+                            fontWeight: FontWeight.w800,
+                            color: const Color(0xFF7C543A),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+
+              // Animated Sparkles for stretching & walking ✨
+              if (isStretching || isWalking)
+                Positioned(
+                  top: 4 + (val * 4),
+                  left: 8 + (val * 4),
+                  child: Opacity(
+                    opacity: (0.4 + (val * 0.6)).clamp(0.0, 1.0),
+                    child: Text(
+                      '✨',
+                      style: TextStyle(fontSize: 12 + (val * 4)),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+

@@ -1,48 +1,123 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:http/http.dart' as http;
+import 'package:path_provider/path_provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../theme/app_theme.dart';
-import '../auth/onboarding_wrapper_screen.dart';
 
 class AppUpdateScreen extends StatefulWidget {
-  const AppUpdateScreen({super.key});
+  final String? updateUrl;
+  final String? latestVersion;
+
+  const AppUpdateScreen({
+    super.key,
+    this.updateUrl,
+    this.latestVersion,
+  });
 
   @override
   State<AppUpdateScreen> createState() => _AppUpdateScreenState();
 }
 
 class _AppUpdateScreenState extends State<AppUpdateScreen> {
+  static const String _defaultPlayStoreUrl =
+      'https://play.google.com/store/apps/details?id=com.mindempowered.uandme';
+
   bool _isDownloading = false;
   double _progress = 0.0;
   bool _isComplete = false;
+  String? _errorMessage;
+  String? _downloadedApkPath;
 
-  void _startUpdateDownload() async {
+  Future<void> _startUpdateDownload() async {
+    final targetUrl = (widget.updateUrl != null && widget.updateUrl!.trim().isNotEmpty)
+        ? widget.updateUrl!.trim()
+        : _defaultPlayStoreUrl;
+
     setState(() {
-      _isDownloading = true;
-      _progress = 0.0;
-      _isComplete = false;
+      _errorMessage = null;
     });
 
-    // Simulate progress updates for premium UX
-    for (int i = 0; i <= 100; i += 5) {
-      await Future.delayed(const Duration(milliseconds: 150));
-      if (!mounted) return;
-      setState(() {
-        _progress = i / 100.0;
-      });
+    final uri = Uri.tryParse(targetUrl);
+    if (uri == null) {
+      setState(() => _errorMessage = 'Invalid update URL.');
+      return;
     }
 
-    setState(() {
-      _isComplete = true;
-    });
+    // Direct APK download with real byte progress
+    if (targetUrl.toLowerCase().endsWith('.apk')) {
+      setState(() {
+        _isDownloading = true;
+        _progress = 0.0;
+        _isComplete = false;
+      });
 
-    await Future.delayed(const Duration(seconds: 1));
-    if (!mounted) return;
+      final client = http.Client();
+      try {
+        final request = http.Request('GET', uri);
+        final response = await client.send(request);
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          throw HttpException('Server returned HTTP ${response.statusCode}');
+        }
 
-    // Reset app state and restart onboarding
-    Navigator.of(context).pushAndRemoveUntil(
-      MaterialPageRoute(builder: (context) => const OnboardingWrapperScreen()),
-      (route) => false,
-    );
+        final totalBytes = response.contentLength ?? 0;
+        int receivedBytes = 0;
+
+        final tempDir = await getTemporaryDirectory();
+        final filePath =
+            '${tempDir.path}${Platform.pathSeparator}u_and_me_update.apk';
+        final file = File(filePath);
+        final sink = file.openWrite();
+
+        await for (final chunk in response.stream) {
+          sink.add(chunk);
+          receivedBytes += chunk.length;
+          if (mounted && totalBytes > 0) {
+            setState(() {
+              _progress = (receivedBytes / totalBytes).clamp(0.0, 1.0);
+            });
+          }
+        }
+        await sink.close();
+
+        if (!mounted) return;
+        setState(() {
+          _progress = 1.0;
+          _isComplete = true;
+          _downloadedApkPath = filePath;
+        });
+
+        final apkUri = Uri.file(filePath);
+        await launchUrl(apkUri, mode: LaunchMode.externalApplication);
+      } catch (e) {
+        if (mounted) {
+          setState(() {
+            _isDownloading = false;
+            _errorMessage = 'Update download failed: $e';
+          });
+        }
+      } finally {
+        client.close();
+      }
+      return;
+    }
+
+    // Store or web release page launch
+    try {
+      final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!launched && mounted) {
+        setState(() {
+          _errorMessage = 'Could not open the update page on this device.';
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _errorMessage = 'Could not launch update link: $e';
+        });
+      }
+    }
   }
 
   @override
@@ -145,14 +220,28 @@ class _AppUpdateScreenState extends State<AppUpdateScreen> {
                       const SizedBox(height: 8),
                       Text(
                         _isComplete
-                            ? 'Installing packages & relaunching...'
-                            : 'Optimizing modules for your device...',
+                            ? (_downloadedApkPath != null
+                                ? 'Saved to $_downloadedApkPath'
+                                : 'Opening installer...')
+                            : 'Downloading update package...',
                         style: GoogleFonts.beVietnamPro(
                           fontSize: 11,
                           color: AppTheme.textSecondary,
                         ),
                       ),
                     ],
+                  ),
+                ),
+              ],
+
+              if (_errorMessage != null) ...[
+                const SizedBox(height: 16),
+                Text(
+                  _errorMessage!,
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.beVietnamPro(
+                    fontSize: 12.5,
+                    color: const Color(0xFFDC2626),
                   ),
                 ),
               ],

@@ -26,35 +26,35 @@ class _SplashScreenState extends State<SplashScreen>
 
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 2800),
+      duration: const Duration(milliseconds: 2200),
     );
 
     // Phase 1: Logo scales & fades in cleanly
     _logoScaleAnimation = Tween<double>(begin: 0.85, end: 1.0).animate(
       CurvedAnimation(
         parent: _controller,
-        curve: const Interval(0.0, 0.40, curve: Curves.easeOutSine),
+        curve: const Interval(0.0, 0.35, curve: Curves.easeOutCubic),
       ),
     );
 
     _logoOpacityAnimation = Tween<double>(begin: 0.0, end: 1.0).animate(
       CurvedAnimation(
         parent: _controller,
-        curve: const Interval(0.0, 0.30, curve: Curves.easeIn),
+        curve: const Interval(0.0, 0.20, curve: Curves.easeIn),
       ),
     );
 
-    // Phase 2: Fluid wave flows from screen edges into the logo area
+    // Phase 2: Fluid wave flows from screen edges into the logo area (0.0 -> 0.70)
     _fluidFlowAnimation = CurvedAnimation(
       parent: _controller,
-      curve: const Interval(0.15, 0.85, curve: Curves.easeInOutSine),
+      curve: const Interval(0.0, 0.70, curve: Curves.easeInOutCubic),
     );
 
-    // Phase 3: Liquid colors flow INTO and fill the logo SVG
+    // Phase 3: Liquid colors flow INTO and fill the logo SVG (0.10 -> 0.70)
     _logoFillAnimation = Tween<double>(begin: 0.0, end: 1.0).animate(
       CurvedAnimation(
         parent: _controller,
-        curve: const Interval(0.20, 0.85, curve: Curves.easeInOutSine),
+        curve: const Interval(0.10, 0.70, curve: Curves.easeInOutCubic),
       ),
     );
 
@@ -62,7 +62,7 @@ class _SplashScreenState extends State<SplashScreen>
 
     _controller.addStatusListener((status) {
       if (status == AnimationStatus.completed) {
-        Future.delayed(const Duration(milliseconds: 400), () {
+        Future.delayed(const Duration(milliseconds: 200), () {
           if (mounted) {
             widget.onLoadingComplete?.call();
           }
@@ -80,7 +80,9 @@ class _SplashScreenState extends State<SplashScreen>
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: const Color(0xFFFAF9F8), // Warm soft background (no gradient behind logo)
+      backgroundColor: const Color(
+        0xFFFAF9F8,
+      ), // Warm soft background (no gradient behind logo)
       body: AnimatedBuilder(
         animation: _controller,
         builder: (context, child) {
@@ -115,7 +117,10 @@ class _SplashScreenState extends State<SplashScreen>
                           Transform.scale(
                             scale: _logoScaleAnimation.value.clamp(0.0, 1.1),
                             child: Opacity(
-                              opacity: _logoOpacityAnimation.value.clamp(0.0, 1.0),
+                              opacity: _logoOpacityAnimation.value.clamp(
+                                0.0,
+                                1.0,
+                              ),
                               child: SizedBox(
                                 height: 300,
                                 width: 300,
@@ -151,7 +156,10 @@ class _SplashScreenState extends State<SplashScreen>
 
                           // Subtitle Tagline ("WORKPLACE JOY REINVENTED")
                           Opacity(
-                            opacity: _logoOpacityAnimation.value.clamp(0.0, 1.0),
+                            opacity: _logoOpacityAnimation.value.clamp(
+                              0.0,
+                              1.0,
+                            ),
                             child: Text(
                               'WORKPLACE JOY REINVENTED',
                               textAlign: TextAlign.center,
@@ -201,7 +209,8 @@ class _LiquidFillClipper extends CustomClipper<Rect> {
 //  Custom Painter for Fluid Waves Flowing INTO the Logo (Stops at logo, does NOT shrink to a point)
 // ---------------------------------------------------------------------------
 class _OrganicFluidFlowPainter extends CustomPainter {
-  final double flowProgress; // 0.0 (full screen) -> 1.0 (flows into logo bounds)
+  final double
+  flowProgress; // 0.0 (full screen) -> 1.0 (flows into logo bounds)
   final double rawProgress;
   final Color brandColor;
   final Color whiteColor;
@@ -217,7 +226,8 @@ class _OrganicFluidFlowPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final center = Offset(size.width / 2, size.height * 0.44);
     final maxRadius =
-        math.sqrt(size.width * size.width + size.height * size.height) / 2 + 100;
+        math.sqrt(size.width * size.width + size.height * size.height) / 2 +
+        100;
     // Target radius matches the logo container size so fluid flows INTO logo without shrinking to a point!
     const targetLogoRadius = 150.0;
 
@@ -226,7 +236,9 @@ class _OrganicFluidFlowPainter extends CustomPainter {
       ..isAntiAlias = true;
     canvas.drawRect(Rect.fromLTWH(0, 0, size.width, size.height), whitePaint);
 
-    if (flowProgress >= 1.0) return; // Completely stops rendering once fluid flow into logo is complete!
+    if (flowProgress >= 1.0) {
+      return; // Completely stops rendering once fluid flow into logo is complete!
+    }
 
     final fluidAlpha = (1.0 - flowProgress).clamp(0.0, 1.0);
     if (fluidAlpha <= 0.001) return;
@@ -261,8 +273,9 @@ class _OrganicFluidFlowPainter extends CustomPainter {
       );
 
       final strokePaint = Paint()
-        ..color = const Color(0xFFFFB299)
-            .withValues(alpha: (0.45 * (1.0 - flowProgress)).clamp(0.0, 1.0))
+        ..color = const Color(
+          0xFFFFB299,
+        ).withValues(alpha: (0.45 * (1.0 - flowProgress)).clamp(0.0, 1.0))
         ..style = PaintingStyle.stroke
         ..strokeWidth = 2.5
         ..isAntiAlias = true;
@@ -284,8 +297,10 @@ class _OrganicFluidFlowPainter extends CustomPainter {
     for (int i = 0; i < sampleCount; i++) {
       final double angle = (i / sampleCount) * 2 * math.pi;
 
-      final double wave1 = math.sin(angle * 3 + phase * 1.6) * (baseRadius * 0.10);
-      final double wave2 = math.cos(angle * 4 - phase * 2.0) * (baseRadius * 0.06);
+      final double wave1 =
+          math.sin(angle * 3 + phase * 1.6) * (baseRadius * 0.10);
+      final double wave2 =
+          math.cos(angle * 4 - phase * 2.0) * (baseRadius * 0.06);
 
       final double r = (baseRadius + wave1 + wave2).clamp(0.0, maxRadius * 1.5);
       final double x = center.dx + r * math.cos(angle);

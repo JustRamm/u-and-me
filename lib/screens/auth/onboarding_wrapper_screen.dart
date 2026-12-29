@@ -47,14 +47,14 @@ class _OnboardingWrapperScreenState extends State<OnboardingWrapperScreen> {
     if (UserPreferencesStore.isLoggedIn()) {
       Navigator.of(context).pushReplacement(
         PageRouteBuilder(
-          pageBuilder: (_, __, ___) => const MainNavigationScreen(),
+          pageBuilder: (_, _, _) => const MainNavigationScreen(),
           transitionDuration: Duration.zero,
         ),
       );
     } else if (UserPreferencesStore.hasCompletedOnboarding()) {
       Navigator.of(context).pushReplacement(
         PageRouteBuilder(
-          pageBuilder: (_, __, ___) => const AuthScreen(initialIsLogin: true),
+          pageBuilder: (_, _, _) => const AuthScreen(initialIsLogin: true),
           transitionDuration: Duration.zero,
         ),
       );

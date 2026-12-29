@@ -38,6 +38,13 @@ class _CallScreenState extends State<CallScreen>
   RealtimeChannel? _signalingChannel;
   RealtimeChannel? _callStatusChannel;
 
+  final List<webrtc.RTCIceCandidate> _queuedRemoteCandidates = [];
+  bool _hasRemoteDescription = false;
+  bool _isWebRTCReady = false;
+  bool _receiverReady = false;
+  bool _offerSent = false;
+  Timer? _receiverReadyRetryTimer;
+
   bool _isMuted = false;
   bool _isVideoEnabled = true;
   bool _isSpeakerOn = true;
@@ -50,11 +57,16 @@ class _CallScreenState extends State<CallScreen>
 
   late AnimationController _pulseController;
   late Animation<double> _pulseAnimation;
+  String _partnerAvatar = '';
 
   @override
   void initState() {
     super.initState();
     _isVideoEnabled = widget.isVideoCall;
+    _partnerAvatar = (widget.teammate['avatar'] as String? ?? widget.teammate['avatar_url'] as String? ?? '').trim();
+    if (_partnerAvatar.isEmpty) {
+      _fetchPartnerAvatar();
+    }
 
     _pulseController = AnimationController(
       vsync: this,
@@ -76,18 +88,70 @@ class _CallScreenState extends State<CallScreen>
     }
   }
 
+  Future<void> _fetchPartnerAvatar() async {
+    final name = (widget.teammate['name'] as String? ?? '').trim();
+    if (name.isEmpty) return;
+    try {
+      final teammates = await SupabaseService.instance.getCompanyTeammates();
+      final match = teammates.firstWhere(
+        (t) => (t['name'] as String? ?? '').trim().toLowerCase() == name.toLowerCase(),
+        orElse: () => {},
+      );
+      if (match.isNotEmpty && mounted) {
+        final av = (match['avatar_url'] as String? ?? match['avatar'] as String? ?? '').trim();
+        if (av.isNotEmpty) {
+          setState(() {
+            _partnerAvatar = av;
+          });
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _configureAndroidAudio() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await webrtc.Helper.setAndroidAudioConfiguration(
+        webrtc.AndroidAudioConfiguration(
+          manageAudioFocus: true,
+          androidAudioMode: webrtc.AndroidAudioMode.inCommunication,
+          androidAudioFocusMode: webrtc.AndroidAudioFocusMode.gain,
+          androidAudioStreamType: webrtc.AndroidAudioStreamType.voiceCall,
+          androidAudioAttributesUsageType:
+              webrtc.AndroidAudioAttributesUsageType.voiceCommunication,
+          androidAudioAttributesContentType:
+              webrtc.AndroidAudioAttributesContentType.speech,
+        ),
+      );
+      await webrtc.Helper.setSpeakerphoneOn(_isSpeakerOn);
+    } catch (e) {
+      debugPrint('[WebRTC] Android audio config error: $e');
+    }
+  }
+
   Future<void> _initWebRTC() async {
     try {
       await _localRenderer.initialize();
       await _remoteRenderer.initialize();
 
-      await Permission.microphone.request();
+      final micStatus = await Permission.microphone.request();
+      if (!micStatus.isGranted) {
+        debugPrint('[WebRTC] Microphone permission not granted: $micStatus');
+      }
       if (widget.isVideoCall) {
         await Permission.camera.request();
       }
 
+      if (widget.isIncoming) {
+        await _configureAndroidAudio();
+      }
+
       final mediaConstraints = <String, dynamic>{
-        'audio': true,
+        'audio': {
+          'echoCancellation': true,
+          'noiseSuppression': true,
+          'autoGainControl': true,
+        },
         'video': widget.isVideoCall
             ? {
                 'mandatory': {
@@ -105,7 +169,16 @@ class _CallScreenState extends State<CallScreen>
         _localStream = await webrtc.navigator.mediaDevices.getUserMedia(mediaConstraints);
         _localRenderer.srcObject = _localStream;
       } catch (e) {
-        debugPrint('[WebRTC] Error obtaining local audio/video media stream: $e');
+        debugPrint('[WebRTC] Error with primary media constraints: $e');
+        try {
+          _localStream = await webrtc.navigator.mediaDevices.getUserMedia({
+            'audio': true,
+            'video': widget.isVideoCall,
+          });
+          _localRenderer.srcObject = _localStream;
+        } catch (fallbackError) {
+          debugPrint('[WebRTC] Fallback getUserMedia failed: $fallbackError');
+        }
       }
 
       final configuration = <String, dynamic>{
@@ -115,36 +188,92 @@ class _CallScreenState extends State<CallScreen>
           {'urls': 'stun:stun2.l.google.com:19302'},
           {'urls': 'stun:stun3.l.google.com:19302'},
           {'urls': 'stun:stun4.l.google.com:19302'},
-        ]
+          {'urls': 'stun:global.stun.twilio.com:3478'},
+          {
+            'urls': 'turn:openrelay.metered.ca:80',
+            'username': 'openrelayproject',
+            'credential': 'openrelayproject',
+          },
+          {
+            'urls': 'turn:openrelay.metered.ca:443',
+            'username': 'openrelayproject',
+            'credential': 'openrelayproject',
+          },
+          {
+            'urls': 'turn:openrelay.metered.ca:443?transport=tcp',
+            'username': 'openrelayproject',
+            'credential': 'openrelayproject',
+          },
+        ],
+        'sdpSemantics': 'unified-plan',
       };
 
       _peerConnection = await webrtc.createPeerConnection(configuration);
 
       if (_localStream != null) {
         _localStream!.getTracks().forEach((track) {
+          track.enabled = true;
           _peerConnection?.addTrack(track, _localStream!);
         });
       }
 
+      try {
+        webrtc.Helper.setSpeakerphoneOn(_isSpeakerOn);
+      } catch (_) {}
+
       _peerConnection?.onTrack = (event) {
+        debugPrint('[WebRTC] onTrack: ${event.track.kind}, streams=${event.streams.length}');
+        event.track.enabled = true;
         if (event.track.kind == 'audio' || event.track.kind == 'video') {
           if (event.streams.isNotEmpty) {
             _remoteStream = event.streams[0];
             _remoteRenderer.srcObject = _remoteStream;
-            if (mounted) setState(() {});
+
+            for (var track in _remoteStream!.getAudioTracks()) {
+              track.enabled = true;
+            }
+          }
+
+          _configureAndroidAudio();
+          if (mounted) setState(() {});
+        }
+      };
+
+      _peerConnection?.onIceConnectionState = (state) {
+        debugPrint('[WebRTC] ICE connection state: $state');
+        if (state == webrtc.RTCIceConnectionState.RTCIceConnectionStateConnected ||
+            state == webrtc.RTCIceConnectionState.RTCIceConnectionStateCompleted) {
+          _configureAndroidAudio();
+          if (_remoteStream != null) {
+            for (var track in _remoteStream!.getAudioTracks()) {
+              track.enabled = true;
+            }
+          }
+          if (_localStream != null) {
+            for (var track in _localStream!.getAudioTracks()) {
+              track.enabled = !_isMuted;
+            }
           }
         }
       };
 
       _peerConnection?.onIceCandidate = (candidate) {
-        _sendSignalingMessage('candidate', {
-          'candidate': candidate.candidate,
-          'sdpMid': candidate.sdpMid,
-          'sdpMlineIndex': candidate.sdpMLineIndex,
-        });
+        if (candidate.candidate != null && candidate.candidate!.isNotEmpty) {
+          _sendSignalingMessage('candidate', {
+            'candidate': candidate.candidate,
+            'sdpMid': candidate.sdpMid,
+            'sdpMlineIndex': candidate.sdpMLineIndex,
+          });
+        }
       };
 
+      _isWebRTCReady = true;
       _subscribeToSignaling();
+
+      if (!widget.isIncoming && _receiverReady && !_offerSent) {
+        await _configureAndroidAudio();
+        await _createAndSendOffer();
+      }
     } catch (e) {
       debugPrint('[WebRTC] Init error: $e');
     }
@@ -160,6 +289,19 @@ class _CallScreenState extends State<CallScreen>
         if (!mounted) return;
         final type = payload['type'];
         final data = payload['data'];
+
+        if (type == 'receiver_ready' && !widget.isIncoming) {
+          debugPrint('[WebRTC] Receiver is ready (isWebRTCReady=$_isWebRTCReady, offerSent=$_offerSent)');
+          _receiverReady = true;
+          if (_isWebRTCReady && !_offerSent) {
+            await _ringtonePlayer.stop();
+            await _ringtonePlayer.release();
+            await _configureAndroidAudio();
+            await _createAndSendOffer();
+          }
+          return;
+        }
+
         if (data == null) return;
 
         if (type == 'offer' && widget.isIncoming) {
@@ -170,7 +312,24 @@ class _CallScreenState extends State<CallScreen>
           await _handleCandidate(Map<String, dynamic>.from(data as Map));
         }
       },
-    ).subscribe();
+    ).subscribe((status, [error]) {
+      if (status == RealtimeSubscribeStatus.subscribed) {
+        if (widget.isIncoming) {
+          debugPrint('[WebRTC] Subscribed to signaling, sending receiver_ready...');
+          _sendSignalingMessage('receiver_ready', {});
+          _receiverReadyRetryTimer?.cancel();
+          int attempts = 0;
+          _receiverReadyRetryTimer = Timer.periodic(const Duration(milliseconds: 1500), (timer) {
+            attempts++;
+            if (!mounted || _hasRemoteDescription || attempts >= 6) {
+              timer.cancel();
+              return;
+            }
+            _sendSignalingMessage('receiver_ready', {});
+          });
+        }
+      }
+    });
   }
 
   Future<void> _sendSignalingMessage(String type, Map<String, dynamic> data) async {
@@ -188,7 +347,8 @@ class _CallScreenState extends State<CallScreen>
   }
 
   Future<void> _createAndSendOffer() async {
-    if (_peerConnection == null) return;
+    if (_peerConnection == null || _offerSent) return;
+    _offerSent = true;
     try {
       final offer = await _peerConnection!.createOffer({
         'offerToReceiveAudio': 1,
@@ -197,6 +357,7 @@ class _CallScreenState extends State<CallScreen>
       await _peerConnection!.setLocalDescription(offer);
       await _sendSignalingMessage('offer', {'sdp': offer.sdp, 'type': offer.type});
     } catch (e) {
+      _offerSent = false;
       debugPrint('[WebRTC] Create offer error: $e');
     }
   }
@@ -209,6 +370,8 @@ class _CallScreenState extends State<CallScreen>
       if (sdp == null || type == null) return;
 
       await _peerConnection!.setRemoteDescription(webrtc.RTCSessionDescription(sdp, type));
+      _hasRemoteDescription = true;
+      await _flushQueuedCandidates();
 
       final answer = await _peerConnection!.createAnswer({
         'offerToReceiveAudio': 1,
@@ -229,6 +392,8 @@ class _CallScreenState extends State<CallScreen>
       if (sdp == null || type == null) return;
 
       await _peerConnection!.setRemoteDescription(webrtc.RTCSessionDescription(sdp, type));
+      _hasRemoteDescription = true;
+      await _flushQueuedCandidates();
     } catch (e) {
       debugPrint('[WebRTC] Handle answer error: $e');
     }
@@ -240,13 +405,34 @@ class _CallScreenState extends State<CallScreen>
       final candidateStr = data['candidate'] as String?;
       final sdpMid = data['sdpMid'] as String?;
       final sdpMLineIndex = data['sdpMlineIndex'] as int?;
-      if (candidateStr == null) return;
+      if (candidateStr == null || candidateStr.isEmpty) return;
 
       final candidate = webrtc.RTCIceCandidate(candidateStr, sdpMid, sdpMLineIndex);
+
+      if (!_hasRemoteDescription) {
+        _queuedRemoteCandidates.add(candidate);
+        debugPrint('[WebRTC] Queued remote ICE candidate (Remote description pending)');
+        return;
+      }
+
       await _peerConnection!.addCandidate(candidate);
+      debugPrint('[WebRTC] Successfully added ICE Candidate');
     } catch (e) {
       debugPrint('[WebRTC] Handle candidate error: $e');
     }
+  }
+
+  Future<void> _flushQueuedCandidates() async {
+    if (_peerConnection == null || !_hasRemoteDescription) return;
+    for (final candidate in List<webrtc.RTCIceCandidate>.from(_queuedRemoteCandidates)) {
+      try {
+        await _peerConnection!.addCandidate(candidate);
+        debugPrint('[WebRTC] Flushed queued candidate');
+      } catch (e) {
+        debugPrint('[WebRTC] Error flushing candidate: $e');
+      }
+    }
+    _queuedRemoteCandidates.clear();
   }
 
   void _listenToCallStatus() {
@@ -259,17 +445,17 @@ class _CallScreenState extends State<CallScreen>
         if (!mounted) return;
         if (status == 'accepted') {
           await _ringtonePlayer.stop();
-          try {
-            final beepPlayer = AudioPlayer();
-            await beepPlayer.play(UrlSource('https://assets.mixkit.co/active_storage/sfx/2568/2568-preview.mp3'));
-          } catch (_) {}
+          await _ringtonePlayer.release();
+          await _configureAndroidAudio();
 
           setState(() {
             _isConnected = true;
             _secondsElapsed = 0;
           });
           _startCallTimer();
-          _createAndSendOffer();
+          if (_isWebRTCReady && _receiverReady && !_offerSent) {
+            await _createAndSendOffer();
+          }
         } else if (status == 'rejected' || status == 'ended') {
           await _ringtonePlayer.stop();
           setState(() {
@@ -366,7 +552,9 @@ class _CallScreenState extends State<CallScreen>
 
   @override
   void dispose() {
+    _receiverReadyRetryTimer?.cancel();
     _ringtonePlayer.stop();
+    _ringtonePlayer.release();
     _ringtonePlayer.dispose();
     _callTimer?.cancel();
     _pulseController.dispose();
@@ -393,7 +581,9 @@ class _CallScreenState extends State<CallScreen>
   Widget build(BuildContext context) {
     final String name = widget.teammate['name'] ?? 'Teammate';
     final String role = widget.teammate['role'] ?? 'Colleague';
-    final String avatar = widget.teammate['avatar'] ?? '';
+    final String avatar = _partnerAvatar.isNotEmpty
+        ? _partnerAvatar
+        : (widget.teammate['avatar'] as String? ?? widget.teammate['avatar_url'] as String? ?? '');
 
     final bool showRemoteVideo = _isVideoEnabled && _remoteRenderer.srcObject != null;
     final bool showLocalVideo = _isVideoEnabled && _localRenderer.srcObject != null;

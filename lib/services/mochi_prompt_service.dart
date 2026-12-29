@@ -62,14 +62,19 @@ class MochiPromptService {
       }
     }
 
-    matchedRole ??= rolesList.firstWhere(
-      (item) => (item as Map<String, dynamic>)['id'] == 'general_office',
-      orElse: () => rolesList.first,
-    ) as Map<String, dynamic>;
+    matchedRole ??=
+        rolesList.firstWhere(
+              (item) =>
+                  (item as Map<String, dynamic>)['id'] == 'general_office',
+              orElse: () => rolesList.first,
+            )
+            as Map<String, dynamic>;
 
     final title = matchedRole['title'] ?? userRole;
     final terms = (matchedRole['domain_terms'] as List? ?? []).join(', ');
-    final stressors = (matchedRole['common_stressors'] as List? ?? []).join(', ');
+    final stressors = (matchedRole['common_stressors'] as List? ?? []).join(
+      ', ',
+    );
     final guidance = matchedRole['guidance_note'] ?? '';
 
     return 'Role Ontology Profile [$title]: Key terms ($terms). Common stressors ($stressors). Guidance: $guidance.';
@@ -179,6 +184,7 @@ class MochiPromptService {
     String? weeklyHeroSummary,
     String? lifeContextSummary,
     String? openThreadsSummary,
+    String? userInsightsSummary,
     int consecutiveByeCount = 0,
   }) {
     if (_basePrompt == null) {
@@ -200,15 +206,20 @@ class MochiPromptService {
 
     String timeOfDayVibe = 'Night (8 PM - 12 AM: Quiet, cozy late check-in)';
     if (hour >= 0 && hour < 5) {
-      timeOfDayVibe = 'Late Night / Midnight (12 AM - 5 AM: Gently surprised & caring — e.g. "Wait — it\'s $formattedTime right now! Why are you up so late? Everything okay? 💙")';
+      timeOfDayVibe =
+          'Late Night / Midnight (12 AM - 5 AM: Gently surprised & caring — e.g. "Wait — it\'s $formattedTime right now! Why are you up so late? Everything okay? 💙")';
     } else if (hour >= 5 && hour < 8) {
-      timeOfDayVibe = 'Early Morning (5 AM - 8 AM: Slow-to-wake, groggy, warm welcome)';
+      timeOfDayVibe =
+          'Early Morning (5 AM - 8 AM: Slow-to-wake, groggy, warm welcome)';
     } else if (hour >= 8 && hour < 12) {
-      timeOfDayVibe = 'Morning (8 AM - 12 PM: Bright, energetic, ready to tackle the day)';
+      timeOfDayVibe =
+          'Morning (8 AM - 12 PM: Bright, energetic, ready to tackle the day)';
     } else if (hour >= 12 && hour < 16) {
-      timeOfDayVibe = 'Afternoon / Mid-day (12 PM - 4 PM: 3 PM slump 😴, craving local food/snacks, hunting for lost desk pens, side-eyeing Slack pings 👀)';
+      timeOfDayVibe =
+          'Afternoon / Mid-day (12 PM - 4 PM: 3 PM slump 😴, craving local food/snacks, hunting for lost desk pens, side-eyeing Slack pings 👀)';
     } else if (hour >= 16 && hour < 20) {
-      timeOfDayVibe = 'Evening (4 PM - 8 PM: Winding down after work, softer energy)';
+      timeOfDayVibe =
+          'Evening (4 PM - 8 PM: Winding down after work, softer energy)';
     }
 
     buffer.writeln(
@@ -233,7 +244,8 @@ class MochiPromptService {
       buffer.writeln('Leave requests & status context: $leaveSummary');
     }
 
-    if (coffeeHistorySummary != null && coffeeHistorySummary.trim().isNotEmpty) {
+    if (coffeeHistorySummary != null &&
+        coffeeHistorySummary.trim().isNotEmpty) {
       buffer.writeln('Coffee break history context: $coffeeHistorySummary');
     }
 
@@ -264,7 +276,7 @@ class MochiPromptService {
     }
 
     buffer.writeln(
-      'STRICT MANGLISH & TONE MANDATE: Never use patronizing phrases like "ayyo mone", "mone", "molu", "ayyo molu", or "ayyo kuttan". Never write full sentences in Manglish or full Malayalam translations. Maintain a warm, natural English baseline with at most 1-2 subtle Manglish terms (like "scene-ey", "machane", "vishesham", "sheyo", "pwoli").',
+      'STRICT MANGLISH & TONE MANDATE: Never use patronizing phrases like "ayyo mone", "mone", "molu", "ayyo molu", or "ayyo kuttan". Never write full sentences in Manglish or full Malayalam translations. Maintain a warm, natural English baseline with at most 1-2 subtle Manglish terms (like "scene-ey", "vishesham", "pwoli").',
     );
 
     buffer.writeln(
@@ -276,7 +288,9 @@ class MochiPromptService {
     }
 
     if (weeklyHeroSummary != null && weeklyHeroSummary.trim().isNotEmpty) {
-      buffer.writeln('User Weekly Hero Nominations Received: $weeklyHeroSummary');
+      buffer.writeln(
+        'User Weekly Hero Nominations Received: $weeklyHeroSummary',
+      );
     }
 
     if (lifeContextSummary != null && lifeContextSummary.trim().isNotEmpty) {
@@ -291,20 +305,38 @@ class MochiPromptService {
       );
     }
 
+    if (userInsightsSummary != null && userInsightsSummary.trim().isNotEmpty) {
+      buffer.writeln(
+        'Cross-Session User Behavioral & Profile Insights (stored in Supabase from past chats — use to power "tell me about me" questions or reference naturally): $userInsightsSummary',
+      );
+    }
+
+
     if (intentAnalysis != null) {
       buffer.writeln();
-      buffer.writeln('## Gemini Intent Analysis Context (Step 1 LLM Classification)');
+      buffer.writeln(
+        '## Gemini Intent Analysis Context (Step 1 LLM Classification)',
+      );
       buffer.writeln('Primary Intent: ${intentAnalysis.primaryIntent}');
       buffer.writeln('User Emotional State: ${intentAnalysis.emotionalState}');
       buffer.writeln('Is Off-Topic: ${intentAnalysis.isOffTopic}');
-      buffer.writeln('User In The Wrong / Behavioral Issue: ${intentAnalysis.isUserInTheWrong}');
-      if (intentAnalysis.behavioralInsight != null && intentAnalysis.behavioralInsight!.isNotEmpty) {
-        buffer.writeln('Behavioral Insight: ${intentAnalysis.behavioralInsight}');
+      buffer.writeln(
+        'User In The Wrong / Behavioral Issue: ${intentAnalysis.isUserInTheWrong}',
+      );
+      if (intentAnalysis.behavioralInsight != null &&
+          intentAnalysis.behavioralInsight!.isNotEmpty) {
+        buffer.writeln(
+          'Behavioral Insight: ${intentAnalysis.behavioralInsight}',
+        );
       }
-      buffer.writeln('Suicidal or Extreme Crisis: ${intentAnalysis.isSuicidalOrSevereCrisis}');
+      buffer.writeln(
+        'Suicidal or Extreme Crisis: ${intentAnalysis.isSuicidalOrSevereCrisis}',
+      );
       buffer.writeln('Feels Unnoticed: ${intentAnalysis.feelsUnnoticed}');
       if (intentAnalysis.actionTrigger != null) {
-        buffer.writeln('Suggested UI Action Trigger: ${intentAnalysis.actionTrigger}');
+        buffer.writeln(
+          'Suggested UI Action Trigger: ${intentAnalysis.actionTrigger}',
+        );
       }
       if (intentAnalysis.isGoodbye) {
         buffer.writeln('User is Signing Off / Goodbye: true');
@@ -315,7 +347,10 @@ class MochiPromptService {
   }
 
   /// Builds a specialized prompt for Step 1 LLM Intent Analysis.
-  String buildIntentAnalysisPrompt(String userText, List<String> recentHistory) {
+  String buildIntentAnalysisPrompt(
+    String userText,
+    List<String> recentHistory,
+  ) {
     final historyContext = recentHistory.isNotEmpty
         ? 'Recent conversation context:\n${recentHistory.join('\n')}\n\n'
         : '';
@@ -361,7 +396,10 @@ Field instructions:
   /// Extracts user nickname assignments or refusals if user typed e.g. "you can call me Abi if u like".
   String? maybeExtractNicknameFromUserText(String userText) {
     final patterns = [
-      RegExp(r'(?:you|u)\s+can\s+call\s+me\s+([a-zA-Z0-9_\-]+)', caseSensitive: false),
+      RegExp(
+        r'(?:you|u)\s+can\s+call\s+me\s+([a-zA-Z0-9_\-]+)',
+        caseSensitive: false,
+      ),
       RegExp(r'call\s+me\s+([a-zA-Z0-9_\-]+)', caseSensitive: false),
       RegExp(r'my\s+nickname\s+is\s+([a-zA-Z0-9_\-]+)', caseSensitive: false),
     ];
@@ -370,7 +408,11 @@ Field instructions:
       if (match != null && match.groupCount >= 1) {
         final extracted = match.group(1)!.trim();
         final lower = extracted.toLowerCase();
-        if (extracted.isNotEmpty && lower != 'if' && lower != 'you' && lower != 'a' && lower != 'please') {
+        if (extracted.isNotEmpty &&
+            lower != 'if' &&
+            lower != 'you' &&
+            lower != 'a' &&
+            lower != 'please') {
           return extracted;
         }
       }
@@ -406,14 +448,18 @@ Field instructions:
             extractedNickname = nick;
           }
         }
-        final cleanLine = trimmed.replaceAll(RegExp(r'\[?SET_NICKNAME:[^\]\n]+\]?'), '').trim();
+        final cleanLine = trimmed
+            .replaceAll(RegExp(r'\[?SET_NICKNAME:[^\]\n]+\]?'), '')
+            .trim();
         if (cleanLine.isNotEmpty) visibleLines.add(cleanLine);
         continue;
       }
 
       if (trimmed.contains('SET_NICKNAME_DECLINED:')) {
         nicknameDeclined = true;
-        final cleanLine = trimmed.replaceAll(RegExp(r'\[?SET_NICKNAME_DECLINED:[^\]\n]+\]?'), '').trim();
+        final cleanLine = trimmed
+            .replaceAll(RegExp(r'\[?SET_NICKNAME_DECLINED:[^\]\n]+\]?'), '')
+            .trim();
         if (cleanLine.isNotEmpty) visibleLines.add(cleanLine);
         continue;
       }
@@ -476,11 +522,11 @@ class MochiConfig {
   final String moodLogPrefix;
 
   List<String> get failoverModels => [
-        if (model.isNotEmpty) model,
-        'gemini-3.5-flash',
-        'gemini-3.5-flash-lite',
-        'gemini-3.1-flash-lite',
-      ];
+    if (model.isNotEmpty) model,
+    'gemini-3.5-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-3.1-flash-lite',
+  ];
 
   const MochiConfig({
     required this.version,
@@ -577,10 +623,13 @@ class MochiIntentAnalysis {
       primaryIntent: json['primaryIntent'] as String? ?? 'general_support',
       emotionalState: json['emotionalState'] as String? ?? 'calm',
       actionTrigger: json['actionTrigger'] as String?,
-      detectedDistortions: List<String>.from(json['detectedDistortions'] as List? ?? []),
+      detectedDistortions: List<String>.from(
+        json['detectedDistortions'] as List? ?? [],
+      ),
       feelsUnnoticed: json['feelsUnnoticed'] as bool? ?? false,
       isPersonalCrisis: json['isPersonalCrisis'] as bool? ?? false,
-      isSuicidalOrSevereCrisis: json['isSuicidalOrSevereCrisis'] as bool? ?? false,
+      isSuicidalOrSevereCrisis:
+          json['isSuicidalOrSevereCrisis'] as bool? ?? false,
       isUserInTheWrong: json['isUserInTheWrong'] as bool? ?? false,
       behavioralInsight: json['behavioralInsight'] as String?,
       isGoodbye: json['isGoodbye'] as bool? ?? false,

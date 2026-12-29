@@ -305,14 +305,20 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final teammates = await SupabaseService.instance.getCompanyTeammates();
       final myName = UserPreferencesStore.getUserName();
+      final myId = SupabaseService.instance.currentUser?.id;
 
       final mapped = teammates.map((t) {
-        final isMe = t['name'] == myName;
+        final isMe = (myId != null && t['id'] == myId) || (t['name'] == myName);
         final clocked = isMe ? _isClockedIn : (t['is_clocked_in'] == true);
+        final rawAvatar = t['avatar_url'] as String? ?? '';
+        final avatar = rawAvatar.isNotEmpty
+            ? rawAvatar
+            : (isMe ? (UserPreferencesStore.getUserAvatarUrl() ?? '') : '');
+
         return {
           'id': t['id'],
           'name': isMe ? 'You' : (t['name'] ?? 'Teammate'),
-          'avatar': t['avatar_url'] ?? '',
+          'avatar': avatar,
           'isClockedIn': clocked,
           'timeText': clocked ? 'Active Now' : 'Offline',
           'isCurrentUser': isMe,
@@ -322,7 +328,7 @@ class _HomeScreenState extends State<HomeScreen> {
       final hasMe = mapped.any((m) => m['isCurrentUser'] == true);
       if (!hasMe) {
         mapped.add({
-          'id': SupabaseService.instance.currentUser?.id ?? '',
+          'id': myId ?? '',
           'name': 'You',
           'avatar': UserPreferencesStore.getUserAvatarUrl() ?? '',
           'isClockedIn': _isClockedIn,
@@ -332,8 +338,11 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       mapped.sort((a, b) {
-        if (a['isCurrentUser'] == true) return 1;
-        if (b['isCurrentUser'] == true) return -1;
+        if (a['isClockedIn'] != b['isClockedIn']) {
+          return a['isClockedIn'] == true ? -1 : 1;
+        }
+        if (a['isCurrentUser'] == true) return -1;
+        if (b['isCurrentUser'] == true) return 1;
         return (a['name'] as String).compareTo(b['name'] as String);
       });
 
@@ -1362,113 +1371,150 @@ class _HomeScreenState extends State<HomeScreen> {
     bool isCurrentUser = false,
     String? teammateId,
   }) {
-    return GestureDetector(
-      onTap: () {
-        TeammateProfileModal.show(context, {
-          'id': teammateId,
-          'name': isCurrentUser ? UserPreferencesStore.getUserName() : name,
-          'role': isCurrentUser ? UserPreferencesStore.getUserRole() : 'Team Member',
-          'avatar': assetPath,
-          'isOnline': isClockedIn,
-          'isCurrentUser': isCurrentUser,
-        });
-      },
-      child: Column(
-        children: [
-          Stack(
-            children: [
-              // Avatar Circle with Border
-              Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: isCurrentUser
-                        ? const Color(0xFFFFD166)
-                        : (isClockedIn
-                              ? Colors.white
-                              : Colors.white.withValues(alpha: 0.5)),
-                    width: isCurrentUser ? 2.5 : 2,
+    return SizedBox(
+      width: 66,
+      child: GestureDetector(
+        onTap: () {
+          TeammateProfileModal.show(context, {
+            'id': teammateId,
+            'name': isCurrentUser ? UserPreferencesStore.getUserName() : name,
+            'role': isCurrentUser ? UserPreferencesStore.getUserRole() : 'Team Member',
+            'avatar': assetPath,
+            'isOnline': isClockedIn,
+            'isCurrentUser': isCurrentUser,
+          });
+        },
+        child: Column(
+          children: [
+            Stack(
+              alignment: Alignment.center,
+              children: [
+                // Avatar Circle with Border
+                Container(
+                  width: 46,
+                  height: 46,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: isCurrentUser
+                          ? const Color(0xFFFFD166)
+                          : (isClockedIn
+                                ? Colors.white
+                                : Colors.white.withValues(alpha: 0.6)),
+                      width: isCurrentUser ? 2.5 : 2,
+                    ),
                   ),
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(22),
-                  child: (assetPath.startsWith('http') || (assetPath.isNotEmpty && File(assetPath).existsSync()))
-                      ? (assetPath.startsWith('http')
-                          ? Image.network(assetPath, fit: BoxFit.cover)
-                          : Image.file(File(assetPath), fit: BoxFit.cover))
-                      : Container(
-                          color: isCurrentUser
-                              ? const Color(0xFFC84B1A)
-                              : const Color(0xFF594139),
-                          child: Center(
-                            child: Text(
-                              name.isNotEmpty ? name[0].toUpperCase() : '?',
-                              style: GoogleFonts.plusJakartaSans(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w800,
-                                color: Colors.white,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(23),
+                    child: (assetPath.startsWith('http') || (assetPath.isNotEmpty && File(assetPath).existsSync()))
+                        ? (assetPath.startsWith('http')
+                            ? Image.network(
+                                assetPath,
+                                fit: BoxFit.cover,
+                                errorBuilder: (context, error, stackTrace) => Container(
+                                  color: isCurrentUser
+                                      ? const Color(0xFFC84B1A)
+                                      : const Color(0xFF594139),
+                                  child: Center(
+                                    child: Text(
+                                      name.isNotEmpty ? name[0].toUpperCase() : '?',
+                                      style: GoogleFonts.plusJakartaSans(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w800,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              )
+                            : Image.file(File(assetPath), fit: BoxFit.cover))
+                        : Container(
+                            color: isCurrentUser
+                                ? const Color(0xFFC84B1A)
+                                : const Color(0xFF594139),
+                            child: Center(
+                              child: Text(
+                                name.isNotEmpty ? name[0].toUpperCase() : '?',
+                                style: GoogleFonts.plusJakartaSans(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w800,
+                                  color: Colors.white,
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                ),
-              ),
-
-              // Active Status Dot Indicator (Green for Clocked In, Grey for Not Clocked In)
-              Positioned(
-                right: 0,
-                bottom: 0,
-                child: Container(
-                  width: 13,
-                  height: 13,
-                  decoration: BoxDecoration(
-                    color: isClockedIn
-                        ? const Color(0xFF10B981)
-                        : const Color(0xFF9CA3AF),
-                    shape: BoxShape.circle,
-                    border: Border.all(color: Colors.white, width: 2),
-                    boxShadow: isClockedIn
-                        ? [
-                            BoxShadow(
-                              color: const Color(
-                                0xFF10B981,
-                              ).withValues(alpha: 0.6),
-                              blurRadius: 6,
-                            ),
-                          ]
-                        : null,
                   ),
                 ),
+
+                // Active Status Dot Indicator (Green for Clocked In, Grey for Not Clocked In)
+                Positioned(
+                  right: 2,
+                  bottom: 2,
+                  child: Container(
+                    width: 13,
+                    height: 13,
+                    decoration: BoxDecoration(
+                      color: isClockedIn
+                          ? const Color(0xFF10B981)
+                          : const Color(0xFF9CA3AF),
+                      shape: BoxShape.circle,
+                      border: Border.all(color: Colors.white, width: 2),
+                      boxShadow: isClockedIn
+                          ? [
+                              BoxShadow(
+                                color: const Color(0xFF10B981).withValues(alpha: 0.6),
+                                blurRadius: 6,
+                              ),
+                            ]
+                          : null,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+
+            const SizedBox(height: 6),
+
+            // Teammate Name
+            Text(
+              name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: GoogleFonts.plusJakartaSans(
+                fontSize: 11.5,
+                fontWeight: isCurrentUser ? FontWeight.w800 : FontWeight.w700,
+                color: const Color(0xFF3D1200),
               ),
-            ],
-          ),
-
-          const SizedBox(height: 6),
-
-          // Teammate Name
-          Text(
-            name,
-            style: GoogleFonts.plusJakartaSans(
-              fontSize: 11.5,
-              fontWeight: isCurrentUser ? FontWeight.w800 : FontWeight.w700,
-              color: const Color(0xFF4A1500),
             ),
-          ),
 
-          // Status Time Text
-          Text(
-            timeText,
-            style: GoogleFonts.plusJakartaSans(
-              fontSize: 9.5,
-              fontWeight: FontWeight.w600,
-              color: isClockedIn
-                  ? const Color(0xFF007A5A)
-                  : const Color(0xFF8B2600),
+            const SizedBox(height: 2),
+
+            // High Contrast Status Time Badge Pill
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+              decoration: BoxDecoration(
+                color: isClockedIn
+                    ? const Color(0xFF00563F).withValues(alpha: 0.22)
+                    : Colors.black.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                timeText,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: GoogleFonts.plusJakartaSans(
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w700,
+                  color: isClockedIn
+                      ? const Color(0xFF003829)
+                      : const Color(0xFF4A1500),
+                ),
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

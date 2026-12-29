@@ -27,6 +27,7 @@ class UserPreferencesStore {
   static const String _keyMochiFeedbackHistory = 'mochi_feedback_history';
   static const String _keyMochiLifeContext = 'mochi_life_context';
   static const String _keyMochiOpenThreads = 'mochi_open_threads';
+  static const String _keyMochiUserInsights = 'mochi_user_insights_data';
 
   static const String _keyRoleType = 'user_role_type';
   static const String _keyCompanyHq = 'company_hq_location';
@@ -758,7 +759,60 @@ class UserPreferencesStore {
     if (threads.isEmpty) return '';
     return threads.map((t) => '- $t').join('\n');
   }
+
+  // ── Mochi User Insights Memory (Cross-session Traits, Hobbies, Likes, Dislikes) ──
+  static Future<void> saveMochiUserInsights({
+    required String characterTraits,
+    required String hobbies,
+    required String likes,
+    required String dislikes,
+    required String behavioralSummary,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    final data = {
+      'character_traits': characterTraits,
+      'hobbies': hobbies,
+      'likes': likes,
+      'dislikes': dislikes,
+      'behavioral_summary': behavioralSummary,
+    };
+    await prefs.setString(_keyMochiUserInsights, jsonEncode(data));
+  }
+
+  static Future<Map<String, dynamic>?> getMochiUserInsightsMap() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_keyMochiUserInsights);
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      return Map<String, dynamic>.from(jsonDecode(raw) as Map);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<String> getMochiUserInsightsSummary() async {
+    final map = await getMochiUserInsightsMap();
+    if (map == null || map.isEmpty) return '';
+    final parts = <String>[];
+    if ((map['character_traits'] ?? '').toString().trim().isNotEmpty) {
+      parts.add('Traits: ${map['character_traits']}');
+    }
+    if ((map['hobbies'] ?? '').toString().trim().isNotEmpty) {
+      parts.add('Hobbies: ${map['hobbies']}');
+    }
+    if ((map['likes'] ?? '').toString().trim().isNotEmpty) {
+      parts.add('Likes: ${map['likes']}');
+    }
+    if ((map['dislikes'] ?? '').toString().trim().isNotEmpty) {
+      parts.add('Dislikes: ${map['dislikes']}');
+    }
+    if ((map['behavioral_summary'] ?? '').toString().trim().isNotEmpty) {
+      parts.add('Behavioral Observations: ${map['behavioral_summary']}');
+    }
+    return parts.join(' | ');
+  }
 }
+
 
 
 class MochiFeedbackLog {

@@ -48,6 +48,8 @@ android {
 
     buildTypes {
         release {
+            isMinifyEnabled = true
+            isShrinkResources = true
             signingConfig = if (keystorePropertiesFile.exists() && file("upload-keystore.jks").exists()) {
                 signingConfigs.getByName("release")
             } else {
