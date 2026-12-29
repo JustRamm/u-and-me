@@ -19,6 +19,7 @@ class _FounderAnalyticsScreenState
 
   bool _isLoading = false;
   List<Map<String, dynamic>> _employeeSessions = [];
+  Map<String, List<Map<String, dynamic>>> _workSessionsByUser = {};
 
   final List<String> _dateFilterOptions = ['Today', 'Yesterday', 'This Week'];
   final List<String> _statusFilterOptions = [
@@ -41,9 +42,16 @@ class _FounderAnalyticsScreenState
 
     try {
       final data = await SupabaseService.instance.getCompanyTeammates();
+      final userIds = data
+          .map((e) => e['id']?.toString() ?? '')
+          .where((id) => id.isNotEmpty)
+          .toList();
+      final sessionsMap = await SupabaseService.instance
+          .getCompanyWorkSessionsByUser(userIds);
       if (mounted) {
         setState(() {
           _employeeSessions = data;
+          _workSessionsByUser = sessionsMap;
           _isLoading = false;
         });
       }
@@ -54,6 +62,78 @@ class _FounderAnalyticsScreenState
         });
       }
     }
+  }
+
+  List<Map<String, dynamic>> _sessionsForRange(String userId) {
+    final all = _workSessionsByUser[userId] ?? const [];
+    final now = DateTime.now();
+    final todayStart = DateTime(now.year, now.month, now.day);
+    final yesterdayStart = todayStart.subtract(const Duration(days: 1));
+    final weekStart = todayStart.subtract(const Duration(days: 6));
+
+    return all.where((s) {
+      final rawIn = s['clock_in_time']?.toString();
+      final clockIn = rawIn != null ? DateTime.tryParse(rawIn)?.toLocal() : null;
+      if (clockIn == null) return false;
+      if (_selectedDateFilter == 'Today') {
+        return !clockIn.isBefore(todayStart);
+      } else if (_selectedDateFilter == 'Yesterday') {
+        return !clockIn.isBefore(yesterdayStart) && clockIn.isBefore(todayStart);
+      } else {
+        return !clockIn.isBefore(weekStart);
+      }
+    }).toList();
+  }
+
+  Duration _totalDurationForUser(String userId) {
+    Duration total = Duration.zero;
+    final now = DateTime.now();
+    for (final s in _sessionsForRange(userId)) {
+      final rawIn = s['clock_in_time']?.toString();
+      final rawOut = s['clock_out_time']?.toString();
+      final clockIn = rawIn != null ? DateTime.tryParse(rawIn)?.toLocal() : null;
+      if (clockIn == null) continue;
+      final clockOut = rawOut != null ? DateTime.tryParse(rawOut)?.toLocal() : now;
+      if (clockOut != null && clockOut.isAfter(clockIn)) {
+        total += clockOut.difference(clockIn);
+      }
+    }
+    return total;
+  }
+
+  String _formatLoggedDuration(Duration d) {
+    final totalMins = d.inMinutes;
+    if (totalMins <= 0) {
+      return d.inSeconds > 0 ? '${d.inSeconds}s Logged' : '0m Logged';
+    }
+    final hours = totalMins ~/ 60;
+    final mins = totalMins % 60;
+    if (hours == 0) return '${mins}m Logged';
+    return '${hours}h ${mins}m Logged';
+  }
+
+  String _formatClockTime(DateTime dt) {
+    final hour12 = dt.hour > 12 ? dt.hour - 12 : (dt.hour == 0 ? 12 : dt.hour);
+    final min = dt.minute.toString().padLeft(2, '0');
+    final ampm = dt.hour >= 12 ? 'PM' : 'AM';
+    return '$hour12:$min $ampm';
+  }
+
+  String _computeAvgShiftLabel() {
+    if (_employeeSessions.isEmpty) return '0.0 Hours';
+    int totalMinutes = 0;
+    int activeUsers = 0;
+    for (final emp in _employeeSessions) {
+      final uid = emp['id']?.toString() ?? '';
+      final d = _totalDurationForUser(uid);
+      if (d.inSeconds > 0) {
+        totalMinutes += d.inMinutes;
+        activeUsers++;
+      }
+    }
+    if (activeUsers == 0) return '0.0 Hours';
+    final avgHours = (totalMinutes / activeUsers) / 60.0;
+    return '${avgHours.toStringAsFixed(1)} Hours';
   }
 
   List<Map<String, dynamic>> get _filteredSessions {
@@ -168,7 +248,7 @@ class _FounderAnalyticsScreenState
                           ),
                           const SizedBox(height: 6),
                           Text(
-                            '7.5 Hours / Day',
+                            _computeAvgShiftLabel(),
                             style: GoogleFonts.plusJakartaSans(
                               fontSize: 18,
                               fontWeight: FontWeight.w800,
@@ -406,6 +486,41 @@ class _FounderAnalyticsScreenState
                       statusBg = const Color(0xFFD1FAE5);
                     }
 
+                    final userId = emp['id']?.toString() ?? '';
+                    final rangeSessions = _sessionsForRange(userId);
+                    final latestSession =
+                        rangeSessions.isNotEmpty ? rangeSessions.first : null;
+                    final totalDuration = _totalDurationForUser(userId);
+                    final loggedLabel = _formatLoggedDuration(totalDuration);
+
+                    String shiftTimeLabel = 'No shift logged';
+                    if (latestSession != null) {
+                      final rawIn = latestSession['clock_in_time']?.toString();
+                      final rawOut = latestSession['clock_out_time']?.toString();
+                      final clockInDt = rawIn != null
+                          ? DateTime.tryParse(rawIn)?.toLocal()
+                          : null;
+                      final clockOutDt = rawOut != null
+                          ? DateTime.tryParse(rawOut)?.toLocal()
+                          : null;
+                      if (clockOutDt != null) {
+                        shiftTimeLabel =
+                            'Shift Ended at ${_formatClockTime(clockOutDt)}';
+                      } else if (clockInDt != null) {
+                        shiftTimeLabel =
+                            'Clocked In at ${_formatClockTime(clockInDt)}';
+                      }
+                    }
+
+                    final sessionLocation =
+                        (latestSession?['clock_out_location_name'] ??
+                                latestSession?['clock_in_location_name'])
+                            ?.toString();
+                    final displayLocation = (sessionLocation != null &&
+                            sessionLocation.trim().isNotEmpty)
+                        ? sessionLocation
+                        : location;
+
                     return Container(
                       margin: const EdgeInsets.only(bottom: 14),
                       padding: const EdgeInsets.all(16),
@@ -497,7 +612,7 @@ class _FounderAnalyticsScreenState
                               const Icon(Icons.schedule_rounded, size: 16, color: Color(0xFFAB3500)),
                               const SizedBox(width: 6),
                               Text(
-                                isClockedIn ? 'Clocked In at 9:15 AM' : 'Shift Ended at 5:30 PM',
+                                shiftTimeLabel,
                                 style: GoogleFonts.beVietnamPro(
                                   fontSize: 12.5,
                                   fontWeight: FontWeight.w600,
@@ -506,7 +621,7 @@ class _FounderAnalyticsScreenState
                               ),
                               const Spacer(),
                               Text(
-                                '8h 15m Logged',
+                                loggedLabel,
                                 style: GoogleFonts.plusJakartaSans(
                                   fontSize: 13,
                                   fontWeight: FontWeight.w800,
@@ -522,7 +637,7 @@ class _FounderAnalyticsScreenState
                               const SizedBox(width: 6),
                               Expanded(
                                 child: Text(
-                                  'Tracked Location: $location',
+                                  'Tracked Location: $displayLocation',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: GoogleFonts.beVietnamPro(

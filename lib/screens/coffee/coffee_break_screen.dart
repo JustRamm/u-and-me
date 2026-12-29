@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import '../../services/supabase_service.dart';
+import '../../services/user_preferences_store.dart';
 
 class CoffeeBreakScreen extends StatefulWidget {
   final Map<String, dynamic>? initialTeammate;
@@ -47,45 +49,37 @@ class _CoffeeBreakScreenState
     },
   ];
 
-  final List<Map<String, dynamic>> _teammates = [
-    {
-      'name': 'Alex Miller',
-      'role': 'Product Designer',
-      'avatar': '',
-      'selected': true,
-    },
-    {
-      'name': 'Sarah Chen',
-      'role': 'Lead Engineer',
-      'avatar': '',
-      'selected': false,
-    },
-    {
-      'name': 'David Kim',
-      'role': 'Frontend Architect',
-      'avatar': '',
-      'selected': false,
-    },
-    {
-      'name': 'Marcus Vance',
-      'role': 'Community Lead',
-      'avatar': '',
-      'selected': false,
-    },
-  ];
+  final List<Map<String, dynamic>> _teammates = [];
 
   @override
   void initState() {
     super.initState();
-    if (widget.initialTeammate != null) {
-      final name = widget.initialTeammate!['name'];
-      for (var t in _teammates) {
-        if (t['name'] == name) {
-          t['selected'] = true;
-        } else {
-          t['selected'] = false;
+    _loadRealTeammates();
+  }
+
+  Future<void> _loadRealTeammates() async {
+    try {
+      final myName = UserPreferencesStore.getUserName().trim().toLowerCase();
+      final initialName =
+          (widget.initialTeammate?['name'] ?? '').toString().trim().toLowerCase();
+      final list = await SupabaseService.instance.getCompanyTeammates();
+      if (!mounted) return;
+      setState(() {
+        _teammates.clear();
+        for (final t in list) {
+          final name = (t['name'] ?? '').toString().trim();
+          if (name.isEmpty || name.toLowerCase() == myName) continue;
+          _teammates.add({
+            'id': t['id']?.toString() ?? '',
+            'name': name,
+            'role': (t['job_title'] ?? t['role'] ?? 'Teammate').toString(),
+            'avatar': (t['avatar_url'] ?? '').toString(),
+            'selected': initialName.isNotEmpty && name.toLowerCase() == initialName,
+          });
         }
-      }
+      });
+    } catch (e) {
+      debugPrint('Error loading coffee break teammates: $e');
     }
   }
 
@@ -96,9 +90,10 @@ class _CoffeeBreakScreenState
     super.dispose();
   }
 
-  void _submitCoffeeBreak() {
-    final selectedCount = _teammates.where((t) => t['selected'] == true).length;
-    if (selectedCount == 0) {
+  Future<void> _submitCoffeeBreak() async {
+    final selectedTeammates =
+        _teammates.where((t) => t['selected'] == true).toList();
+    if (selectedTeammates.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
@@ -111,11 +106,24 @@ class _CoffeeBreakScreenState
       return;
     }
 
-    final selectedNames = _teammates
-        .where((t) => t['selected'] == true)
-        .map((t) => t['name'])
-        .join(', ');
+    final note = _noteController.text.trim();
+    final spot = _selectedLocation;
+    final inviteMsg = note.isNotEmpty
+        ? '☕ Coffee Break Invite ($spot): $note'
+        : '☕ Hey! Want to grab a quick coffee break ($spot)?';
 
+    for (final t in selectedTeammates) {
+      final name = t['name'].toString();
+      await SupabaseService.instance.sendDirectMessage(
+        receiverName: name,
+        message: inviteMsg,
+      );
+    }
+
+    final selectedNames =
+        selectedTeammates.map((t) => t['name'].toString()).join(', ');
+
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Row(

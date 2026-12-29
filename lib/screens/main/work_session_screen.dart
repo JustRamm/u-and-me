@@ -16,8 +16,8 @@ class WorkSessionScreen extends StatefulWidget {
 
 class _WorkSessionScreenState extends State<WorkSessionScreen> {
   bool _isClockedIn = false;
-  String _reliability = '100.0%';
-  String _avgWorkhour = '8h 00m';
+  String _reliability = '—';
+  String _avgWorkhour = '0m';
   final List<Map<String, String>> _attendanceHistory = [];
 
   @override
@@ -47,6 +47,13 @@ class _WorkSessionScreenState extends State<WorkSessionScreen> {
     }
   }
 
+  String _formatLocalClock(DateTime dt) {
+    final h12 = dt.hour > 12 ? dt.hour - 12 : (dt.hour == 0 ? 12 : dt.hour);
+    final min = dt.minute.toString().padLeft(2, '0');
+    final ampm = dt.hour >= 12 ? 'PM' : 'AM';
+    return '$h12:$min $ampm';
+  }
+
   Future<void> _loadWorkSessionHistory() async {
     final history = await SupabaseService.instance.getWorkSessionHistory();
     if (mounted) {
@@ -57,23 +64,32 @@ class _WorkSessionScreenState extends State<WorkSessionScreen> {
         int totalCount = history.length;
 
         for (var sess in history) {
-          final inTime = sess['clock_in_time'] != null ? sess['clock_in_time'].toString().split('T').last.substring(0, 5) : '09:00 AM';
-          final outTime = sess['clock_out_time'] != null ? sess['clock_out_time'].toString().split('T').last.substring(0, 5) : (sess['status'] == 'active' ? 'In Progress' : '05:00 PM');
-          final loc = sess['clock_in_location_name'] ?? 'Office HQ';
-          
-          String hoursText = '8h 00m';
-          if (sess['clock_in_time'] != null && sess['clock_out_time'] != null) {
-            final start = DateTime.parse(sess['clock_in_time'].toString());
-            final end = DateTime.parse(sess['clock_out_time'].toString());
-            final diff = end.difference(start);
+          final rawIn = sess['clock_in_time']?.toString();
+          final rawOut = sess['clock_out_time']?.toString();
+          final startDt = rawIn != null ? DateTime.tryParse(rawIn)?.toLocal() : null;
+          final endDt = rawOut != null ? DateTime.tryParse(rawOut)?.toLocal() : null;
+
+          final inTime = startDt != null ? _formatLocalClock(startDt) : '—';
+          final outTime = endDt != null
+              ? _formatLocalClock(endDt)
+              : (sess['status'] == 'active' ? 'In Progress' : '—');
+          final loc = (sess['clock_in_location_name'] ?? 'Tracked Location').toString();
+
+          String hoursText = '0m';
+          if (startDt != null && endDt != null && endDt.isAfter(startDt)) {
+            final diff = endDt.difference(startDt);
             final hours = diff.inMinutes / 60.0;
             totalHours += hours;
             completedCount++;
-            hoursText = '${diff.inHours}h ${diff.inMinutes % 60}m';
+            hoursText = diff.inHours > 0
+                ? '${diff.inHours}h ${diff.inMinutes % 60}m'
+                : '${diff.inMinutes}m';
           }
 
           _attendanceHistory.add({
-            'date': sess['clock_in_time'] != null ? sess['clock_in_time'].toString().split('T').first : 'Today',
+            'date': startDt != null
+                ? '${startDt.year}-${startDt.month.toString().padLeft(2, '0')}-${startDt.day.toString().padLeft(2, '0')}'
+                : 'Today',
             'in': inTime,
             'out': outTime,
             'location': loc,
@@ -85,16 +101,18 @@ class _WorkSessionScreenState extends State<WorkSessionScreen> {
         if (completedCount > 0) {
           final avg = totalHours / completedCount;
           final avgMinutes = (avg * 60).round();
-          _avgWorkhour = '${avgMinutes ~/ 60}h ${avgMinutes % 60}m';
+          _avgWorkhour = avgMinutes >= 60
+              ? '${avgMinutes ~/ 60}h ${avgMinutes % 60}m'
+              : '${avgMinutes}m';
         } else {
-          _avgWorkhour = '8h 00m';
+          _avgWorkhour = '0m';
         }
 
         if (totalCount > 0) {
           final rel = (completedCount.toDouble() / totalCount.toDouble()) * 100.0;
           _reliability = '${rel.toStringAsFixed(1)}%';
         } else {
-          _reliability = '100.0%';
+          _reliability = '—';
         }
       });
     }

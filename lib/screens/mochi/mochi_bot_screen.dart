@@ -8,6 +8,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import '../../services/user_preferences_store.dart';
 import '../../services/mochi_prompt_service.dart';
 import '../../services/mochi_memory_service.dart';
@@ -15,9 +16,12 @@ import '../../services/coffee_notification_store.dart';
 import '../../services/supabase_service.dart';
 import '../../services/sound_service.dart';
 import '../../services/offline_sync_service.dart';
+import '../../services/daily_quest_service.dart';
+import '../../utils/sentence_capitalization_formatter.dart';
 import '../../widgets/box_breathing_modal.dart';
 import '../../widgets/desk_stretches_modal.dart';
 import '../../widgets/mochi_animated_video_widget.dart';
+import 'mochi_voice_call_screen.dart';
 
 class MochiBotScreen extends StatefulWidget {
   const MochiBotScreen({super.key});
@@ -26,7 +30,8 @@ class MochiBotScreen extends StatefulWidget {
   State<MochiBotScreen> createState() => AiWellnessBotScreenState();
 }
 
-class AiWellnessBotScreenState extends State<MochiBotScreen> {
+class AiWellnessBotScreenState extends State<MochiBotScreen>
+    with WidgetsBindingObserver {
   final TextEditingController _textController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
   final List<_ChatMessage> _messages = [];
@@ -108,12 +113,14 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
 
     _textController.addListener(_onTextChanged);
     _inputFocusNode.addListener(() {
       if (_inputFocusNode.hasFocus) {
         _scrollToBottom();
         Future.delayed(const Duration(milliseconds: 300), _scrollToBottom);
+        Future.delayed(const Duration(milliseconds: 500), _scrollToBottom);
       }
     });
 
@@ -137,7 +144,24 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
   }
 
   @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final bottomInset = View.of(context).viewInsets.bottom;
+      if (bottomInset > 0 && _scrollController.hasClients) {
+        _scrollController.animateTo(
+          _scrollController.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
+        );
+      }
+    });
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _messageDebounceTimer?.cancel();
     _textController.removeListener(_onTextChanged);
     _inputFocusNode.dispose();
@@ -306,6 +330,7 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
             }
           });
           _scrollToBottom();
+          await _checkAndSendProactiveMochiMessage();
           return;
         }
       } catch (_) {}
@@ -318,18 +343,43 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
       if (remoteSessions.isNotEmpty && mounted) {
         final latestSession = remoteSessions.first;
         await _loadSession(latestSession);
+        await _checkAndSendProactiveMochiMessage();
         return;
       }
     } catch (e) {
       debugPrint('Error restoring remote Mochi session on fresh install: $e');
     }
 
-    // Fallback: Keep messages empty for the clean Gemini-style landing screen
     if (mounted) {
       setState(() {
         _messages.clear();
       });
     }
+    await _checkAndSendProactiveMochiMessage();
+  }
+
+  Future<void> _checkAndSendProactiveMochiMessage() async {
+    if (!mounted) return;
+    final rawName = UserPreferencesStore.getUserName().trim();
+    final firstName = rawName.isNotEmpty ? rawName.split(' ').first : 'friend';
+
+    final shouldGreet =
+        await DailyQuestService.instance.shouldSendDailyGreeting();
+
+    if (_messages.isNotEmpty && !shouldGreet) return;
+
+    final proactiveText =
+        "Heyy $firstName! ✨ How's your energy holding up today? Anything on your mind or at work you wanna talk about?";
+
+    if (!mounted) return;
+
+    final chunks = _splitBotResponse(proactiveText);
+    await _deliverBotChunks(chunks, expectedSessionId: _currentSessionId);
+    SupabaseService.instance.saveMochiChatMessage(
+      message: proactiveText,
+      isUser: false,
+      sessionId: _currentSessionId,
+    );
   }
 
   Future<void> _saveMessages() async {
@@ -520,6 +570,20 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
   Future<void> _processBotResponse(String text) async {
     await _maybeCaptureStylePreference(text);
 
+    try {
+      final conn = await Connectivity().checkConnectivity();
+      if (conn.isEmpty || conn.contains(ConnectivityResult.none)) {
+        await _deliverBotChunks(
+          [
+            "Bestie, looks like you're offline right now! 📡✨",
+            "Connect to Wi-Fi or mobile data and text me again—I'll be right here waiting for you 💛",
+          ],
+          expectedSessionId: _currentSessionId,
+        );
+        return;
+      }
+    } catch (_) {}
+
     // Parallelize Step 1 Intent Analysis and Supabase pre-fetches for minimal latency
     MochiIntentAnalysis intentAnalysis = MochiIntentAnalysis.fallback(text);
     List<Map<String, dynamic>> nglNotes = [];
@@ -652,78 +716,81 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
 
       final chunks = _splitBotResponse(textToDisplay);
 
-      if (!mounted || _currentSessionId != sessionForThisRequest) {
-        if (mounted) setState(() => _isTyping = false);
-        return;
-      }
-      setState(() {
-        _isTyping = false;
-      });
-
-      for (int i = 0; i < chunks.length; i++) {
-        if (!mounted || _currentSessionId != sessionForThisRequest) return;
-        setState(() {
-          _messages.add(
-            _ChatMessage(
-              text: chunks[i],
-              isUser: false,
-              time: _formatCurrentTime(),
-              actionType: (i == chunks.length - 1) ? determinedAction : null,
-            ),
-          );
-        });
-        _scrollToBottom();
-        _saveMessages();
-        if (i < chunks.length - 1) {
-          if (!mounted || _currentSessionId != sessionForThisRequest) return;
-          setState(() {
-            _isTyping = true;
-          });
-          _scrollToBottom();
-          await Future.delayed(const Duration(milliseconds: 250));
-          if (!mounted || _currentSessionId != sessionForThisRequest) return;
-          setState(() {
-            _isTyping = false;
-          });
-        }
-      }
+      await _deliverBotChunks(
+        chunks,
+        actionType: determinedAction,
+        expectedSessionId: sessionForThisRequest,
+      );
 
       summarizeSessionIfNeeded();
     } catch (e) {
       if (!mounted) return;
       final fallbackText = _generateDomainFallbackResponse(text);
       final chunks = _splitBotResponse(fallbackText);
-      final finalAction = determinedAction;
+      await _deliverBotChunks(
+        chunks,
+        actionType: determinedAction,
+        expectedSessionId: sessionForThisRequest,
+      );
+    }
+  }
 
+  Future<void> _deliverBotChunks(
+    List<String> chunks, {
+    String? actionType,
+    String? expectedSessionId,
+  }) async {
+    if (!mounted ||
+        (expectedSessionId != null && _currentSessionId != expectedSessionId)) {
+      if (mounted) setState(() => _isTyping = false);
+      return;
+    }
+
+    setState(() {
+      _isTyping = false;
+    });
+
+    for (int i = 0; i < chunks.length; i++) {
+      if (!mounted ||
+          (expectedSessionId != null && _currentSessionId != expectedSessionId)) {
+        return;
+      }
       setState(() {
-        _isTyping = false;
+        _messages.add(
+          _ChatMessage(
+            text: chunks[i],
+            isUser: false,
+            time: _formatCurrentTime(),
+            actionType: (i == chunks.length - 1) ? actionType : null,
+          ),
+        );
       });
+      _scrollToBottom();
+      _saveMessages();
 
-      for (int i = 0; i < chunks.length; i++) {
-        if (!mounted) return;
+      if (i < chunks.length - 1) {
+        if (!mounted ||
+            (expectedSessionId != null &&
+                _currentSessionId != expectedSessionId)) {
+          return;
+        }
         setState(() {
-          _messages.add(
-            _ChatMessage(
-              text: chunks[i],
-              isUser: false,
-              time: _formatCurrentTime(),
-              actionType: (i == chunks.length - 1) ? finalAction : null,
-            ),
-          );
+          _isTyping = true;
         });
         _scrollToBottom();
-        _saveMessages();
-        if (i < chunks.length - 1) {
-          setState(() {
-            _isTyping = true;
-          });
-          _scrollToBottom();
-          await Future.delayed(const Duration(milliseconds: 250));
-          if (!mounted) return;
-          setState(() {
-            _isTyping = false;
-          });
+
+        final nextLen = chunks[i + 1].length;
+        final typingMs = (650 + nextLen * 18).clamp(900, 2200);
+        await Future.delayed(Duration(milliseconds: typingMs));
+
+        if (!mounted ||
+            (expectedSessionId != null &&
+                _currentSessionId != expectedSessionId)) {
+          return;
         }
+        setState(() {
+          _isTyping = false;
+        });
       }
     }
   }
@@ -1317,39 +1384,63 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
     return fallbacks[index];
   }
 
+  static final http.Client _geminiHttpClient = http.Client();
+  String? _cachedWorkingModel;
+  bool _lastRequestHitRateLimit = false;
+
   Future<http.Response?> _postGeminiWithFailover(
     Map<String, dynamic> payload, {
-    Duration timeout = const Duration(seconds: 12),
+    Duration timeout = const Duration(seconds: 6),
   }) async {
+    _lastRequestHitRateLimit = false;
     await _promptService.ensureLoaded();
-    final models = _promptService.config.failoverModels;
+    final configured = _promptService.config.failoverModels;
+    final models = <String>[
+      ?_cachedWorkingModel,
+      ...configured.where((m) => m != _cachedWorkingModel),
+    ];
 
     for (final modelName in models) {
       final url = Uri.parse(
         'https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent?key=$_geminiApiKey',
       );
       try {
-        final response = await http
+        final effectivePayload = Map<String, dynamic>.from(payload);
+        if (modelName.contains('2.5')) {
+          final genConfig = Map<String, dynamic>.from(
+            (effectivePayload['generationConfig'] as Map?) ?? {},
+          );
+          genConfig['thinkingConfig'] = {'thinkingBudget': 0};
+          effectivePayload['generationConfig'] = genConfig;
+        }
+
+        final response = await _geminiHttpClient
             .post(
               url,
               headers: {'Content-Type': 'application/json'},
-              body: jsonEncode(payload),
+              body: jsonEncode(effectivePayload),
             )
             .timeout(timeout);
 
         if (response.statusCode == 200) {
+          _lastRequestHitRateLimit = false;
+          _cachedWorkingModel = modelName;
           return response;
         } else if (response.statusCode == 429) {
+          _lastRequestHitRateLimit = true;
+          if (_cachedWorkingModel == modelName) _cachedWorkingModel = null;
           debugPrint(
             'Gemini model $modelName hit 429 Quota Exceeded. Instantly failing over to next candidate...',
           );
           continue;
         } else {
+          if (_cachedWorkingModel == modelName) _cachedWorkingModel = null;
           debugPrint(
             'Gemini model $modelName status ${response.statusCode}, failing over to next model candidate...',
           );
         }
       } catch (e) {
+        if (_cachedWorkingModel == modelName) _cachedWorkingModel = null;
         debugPrint(
           'Gemini model $modelName call failed ($e), trying next candidate...',
         );
@@ -1460,11 +1551,14 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
     await _promptService.ensureLoaded();
     final config = _promptService.config;
 
-    final sessionMemory = await UserPreferencesStore.getMochiSessionSummary();
-    final stylePreference =
-        await UserPreferencesStore.getMochiStylePreference();
-    final moodTrendSummary =
-        await UserPreferencesStore.getMochiMoodTrendSummary();
+    final prefsResults = await Future.wait([
+      UserPreferencesStore.getMochiSessionSummary(),
+      UserPreferencesStore.getMochiStylePreference(),
+      UserPreferencesStore.getMochiMoodTrendSummary(),
+    ]);
+    final sessionMemory = prefsResults[0];
+    final stylePreference = prefsResults[1];
+    final moodTrendSummary = prefsResults[2];
 
     final isGoodbye = intentAnalysis?.isGoodbye ?? _isGoodbyeText(userPrompt);
     if (isGoodbye) {
@@ -1478,65 +1572,90 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
       _consecutiveByeCount = 0;
     }
 
-    final baseSystemInstruction = _promptService.buildSystemInstruction(
-      isClockedIn: _isClockedIn,
-      isOnBreak: _isOnBreak,
-      clockInTime: _clockInTime,
-      sessionMemorySummary: sessionMemory,
-      userStylePreference: stylePreference,
-      moodTrendSummary: moodTrendSummary,
-      userProfileSummary: _userProfileSummary,
-      roleKnowledgeHint: _roleKnowledgeHint,
-      leaveSummary: _leaveSummary,
-      coffeeHistorySummary: _coffeeHistorySummary,
-      cbtTrendSummary: _cbtTrendSummary,
-      intentAnalysis: intentAnalysis,
-      detectedDistortions:
-          detectedDistortions ?? intentAnalysis?.detectedDistortions,
-      nglJarSummary: nglJarSummary,
-      weeklyHeroSummary: weeklyHeroSummary,
-      lifeContextSummary: _lifeContextSummary.isNotEmpty
-          ? _lifeContextSummary
-          : null,
-      openThreadsSummary: _openThreadsSummary.isNotEmpty
-          ? _openThreadsSummary
-          : null,
-      userInsightsSummary: _userInsightsSummary.isNotEmpty
-          ? _userInsightsSummary
-          : null,
-      consecutiveByeCount: _consecutiveByeCount,
-    );
+    final bool isSimple = _isSimpleMessage(userPrompt);
 
-    final systemInstruction =
-        "$baseSystemInstruction\n\nCRITICAL CONCISENESS & ANTI-BOT RULE: Be direct, genuine, and concise (1-2 short paragraphs max). DO NOT use repetitive filler phrases like 'Mochi is listening', 'I'm right here with you', 'I hear where you're coming from', or forced AI validation preambles. Speak naturally like a real human friend.";
+    String systemInstruction;
+    List<Map<String, dynamic>> contents = [];
 
-    // Build multi-turn chat history (up to 30 items for full intra-convo memory context)
-    final List<Map<String, dynamic>> contents = [];
-    final allPriorMessages = _messages.length > 1
-        ? _messages.sublist(0, _messages.length - 1)
-        : <_ChatMessage>[];
-    final history = allPriorMessages.length > 30
-        ? allPriorMessages.sublist(allPriorMessages.length - 30)
-        : List<_ChatMessage>.from(allPriorMessages);
-
-    for (var msg in history) {
-      final role = msg.isUser ? 'user' : 'model';
-
-      if (contents.isEmpty && role == 'model') {
-        continue;
-      }
-
-      if (contents.isNotEmpty && contents.last['role'] == role) {
-        final existingText = (contents.last['parts'] as List)[0]['text'];
-        (contents.last['parts'] as List)[0]['text'] =
-            '$existingText\n\n${msg.text}';
-      } else {
+    if (isSimple) {
+      final rawName = UserPreferencesStore.getUserName().trim();
+      final firstName = rawName.isNotEmpty ? rawName.split(' ').first : 'friend';
+      systemInstruction =
+          "You are Mochi, $firstName's warm, witty, relatable best-friend AI companion. Reply in 1-2 short, casual sentences using natural friendly phrasing. No corporate filler.";
+      final recent = _messages.length > 1
+          ? _messages.sublist(0, _messages.length - 1)
+          : <_ChatMessage>[];
+      final tail = recent.length > 4 ? recent.sublist(recent.length - 4) : recent;
+      for (var msg in tail) {
+        final role = msg.isUser ? 'user' : 'model';
+        if (contents.isEmpty && role == 'model') continue;
         contents.add({
           'role': role,
           'parts': [
             {'text': msg.text},
           ],
         });
+      }
+    } else {
+      final baseSystemInstruction = _promptService.buildSystemInstruction(
+        isClockedIn: _isClockedIn,
+        isOnBreak: _isOnBreak,
+        clockInTime: _clockInTime,
+        sessionMemorySummary: sessionMemory,
+        userStylePreference: stylePreference,
+        moodTrendSummary: moodTrendSummary,
+        userProfileSummary: _userProfileSummary,
+        roleKnowledgeHint: _roleKnowledgeHint,
+        leaveSummary: _leaveSummary,
+        coffeeHistorySummary: _coffeeHistorySummary,
+        cbtTrendSummary: _cbtTrendSummary,
+        intentAnalysis: intentAnalysis,
+        detectedDistortions:
+            detectedDistortions ?? intentAnalysis?.detectedDistortions,
+        nglJarSummary: nglJarSummary,
+        weeklyHeroSummary: weeklyHeroSummary,
+        lifeContextSummary: _lifeContextSummary.isNotEmpty
+            ? _lifeContextSummary
+            : null,
+        openThreadsSummary: _openThreadsSummary.isNotEmpty
+            ? _openThreadsSummary
+            : null,
+        userInsightsSummary: _userInsightsSummary.isNotEmpty
+            ? _userInsightsSummary
+            : null,
+        consecutiveByeCount: _consecutiveByeCount,
+      );
+
+      systemInstruction =
+          "$baseSystemInstruction\n\nCRITICAL CONCISENESS & ANTI-BOT RULE: Be direct, genuine, and concise (1-2 short paragraphs max). DO NOT use repetitive filler phrases like 'Mochi is listening', 'I'm right here with you', 'I hear where you're coming from', or forced AI validation preambles. Speak naturally like a real human friend.";
+
+      // Build multi-turn chat history (up to 30 items for full intra-convo memory context)
+      final allPriorMessages = _messages.length > 1
+          ? _messages.sublist(0, _messages.length - 1)
+          : <_ChatMessage>[];
+      final history = allPriorMessages.length > 30
+          ? allPriorMessages.sublist(allPriorMessages.length - 30)
+          : List<_ChatMessage>.from(allPriorMessages);
+
+      for (var msg in history) {
+        final role = msg.isUser ? 'user' : 'model';
+
+        if (contents.isEmpty && role == 'model') {
+          continue;
+        }
+
+        if (contents.isNotEmpty && contents.last['role'] == role) {
+          final existingText = (contents.last['parts'] as List)[0]['text'];
+          (contents.last['parts'] as List)[0]['text'] =
+              '$existingText\n\n${msg.text}';
+        } else {
+          contents.add({
+            'role': role,
+            'parts': [
+              {'text': msg.text},
+            ],
+          });
+        }
       }
     }
 
@@ -1556,14 +1675,14 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
       "contents": contents,
       "generationConfig": {
         "temperature": config.temperature,
-        "maxOutputTokens": config.maxOutputTokens,
+        "maxOutputTokens": isSimple ? 120 : config.maxOutputTokens,
       },
     };
 
     try {
       var response = await _postGeminiWithFailover(
         payload,
-        timeout: const Duration(seconds: 12),
+        timeout: const Duration(seconds: 6),
       );
 
       if (response != null && response.statusCode == 200) {
@@ -1608,7 +1727,7 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
 
       response = await _postGeminiWithFailover(
         singleTurnPayload,
-        timeout: const Duration(seconds: 8),
+        timeout: const Duration(seconds: 5),
       );
 
       if (response != null && response.statusCode == 200) {
@@ -1621,6 +1740,10 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
       }
     } catch (e) {
       debugPrint('Mochi API exception: $e');
+    }
+
+    if (_lastRequestHitRateLimit) {
+      return "Mochi's taking a quick breather—too many folks are chatting right now! 🧋✨\n\nTry texting me again in a minute 💛";
     }
 
     return _generateDomainFallbackResponse(userPrompt);
@@ -2194,10 +2317,27 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
           mainAxisAlignment: MainAxisAlignment.center,
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            // Top action buttons row (Plus & History icons) for landing screen
+            // Top action buttons row (Call, History & Plus icons) for landing screen
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
+                IconButton(
+                  onPressed: _openMochiVoiceCall,
+                  icon: Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: const BoxDecoration(
+                      color: Color(0xFFFFF0EB),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.call_rounded,
+                      color: Color(0xFFFF6B35),
+                      size: 20,
+                    ),
+                  ),
+                  tooltip: 'Call Mochi',
+                ),
+                const SizedBox(width: 4),
                 IconButton(
                   onPressed: _showChatHistory,
                   icon: Container(
@@ -2366,9 +2506,24 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
     );
   }
 
+  void _openMochiVoiceCall() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => MochiVoiceCallScreen(
+          mochiAvatarAsset: _currentMochiAvatar,
+          isClockedIn: _isClockedIn,
+          isOnBreak: _isOnBreak,
+          clockInTime: _clockInTime,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      resizeToAvoidBottomInset: true,
       backgroundColor: const Color(0xFFFAF9F8),
       body: SafeArea(
         child: Column(
@@ -2424,6 +2579,23 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
                       ),
                     ),
                     const Spacer(),
+                    IconButton(
+                      onPressed: _openMochiVoiceCall,
+                      icon: Container(
+                        padding: const EdgeInsets.all(8),
+                        decoration: const BoxDecoration(
+                          color: Color(0xFFFFF0EB),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          Icons.call_rounded,
+                          color: Color(0xFFFF6B35),
+                          size: 20,
+                        ),
+                      ),
+                      tooltip: 'Call Mochi',
+                    ),
+                    const SizedBox(width: 4),
                     IconButton(
                       onPressed: _showChatHistory,
                       icon: Container(
@@ -2528,11 +2700,22 @@ class AiWellnessBotScreenState extends State<MochiBotScreen> {
                     child: TextField(
                       controller: _textController,
                       focusNode: _inputFocusNode,
+                      textCapitalization: TextCapitalization.sentences,
+                      autocorrect: true,
+                      enableSuggestions: true,
                       minLines: 1,
                       maxLines: 4,
                       keyboardType: TextInputType.multiline,
+                      inputFormatters: [
+                        SentenceCapitalizationFormatter(),
+                      ],
                       onTap: () {
                         SystemChannels.textInput.invokeMethod('TextInput.show');
+                        _scrollToBottom();
+                        Future.delayed(
+                          const Duration(milliseconds: 350),
+                          _scrollToBottom,
+                        );
                       },
                       scrollPhysics: const BouncingScrollPhysics(),
                       style: GoogleFonts.beVietnamPro(

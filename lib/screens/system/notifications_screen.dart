@@ -3,6 +3,8 @@ import 'package:google_fonts/google_fonts.dart';
 import '../../theme/app_theme.dart';
 import '../../services/coffee_notification_store.dart';
 import '../../widgets/multi_coffee_reset_modal.dart';
+import '../../widgets/dissolve_stress_modal.dart';
+import '../../widgets/shredder_icon_widget.dart';
 import '../../services/supabase_service.dart';
 
 class NotificationsScreen extends StatefulWidget {
@@ -30,6 +32,24 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         _broadcastFeedItems = items;
       });
     }
+  }
+
+  String _formatLocalTimestamp(String raw) {
+    if (raw.isEmpty) return 'Recently';
+    final dt = DateTime.tryParse(raw)?.toLocal();
+    if (dt == null) return 'Recently';
+    final h12 = dt.hour > 12 ? dt.hour - 12 : (dt.hour == 0 ? 12 : dt.hour);
+    final min = dt.minute.toString().padLeft(2, '0');
+    final ampm = dt.hour >= 12 ? 'PM' : 'AM';
+    final now = DateTime.now();
+    final isToday =
+        dt.year == now.year && dt.month == now.month && dt.day == now.day;
+    if (isToday) return '$h12:$min $ampm';
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    return '${months[dt.month - 1]} ${dt.day}, $h12:$min $ampm';
   }
 
   final List<String> _filters = const [
@@ -79,21 +99,47 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                       ),
                     ],
                   ),
-                  IconButton(
-                    onPressed: () => MultiCoffeeResetModal.show(context),
-                    icon: Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: const BoxDecoration(
-                        color: Color(0xFFF3F2FF),
-                        shape: BoxShape.circle,
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        onPressed: () => DissolveStressModal.show(context),
+                        icon: Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: const BoxDecoration(
+                            color: Color(0xFFFFF0EB),
+                            shape: BoxShape.circle,
+                          ),
+                          child: ColorFiltered(
+                            colorFilter: const ColorFilter.mode(
+                              Color(0xFFAB3500),
+                              BlendMode.srcIn,
+                            ),
+                            child: const ShredderIconWidget(
+                              size: 20,
+                              state: ShredderState.idle,
+                            ),
+                          ),
+                        ),
+                        tooltip: 'Paper Shredder Stress Vent',
                       ),
-                      child: const Icon(
-                        Icons.local_cafe_rounded,
-                        color: Color(0xFF95416C),
-                        size: 20,
+                      IconButton(
+                        onPressed: () => MultiCoffeeResetModal.show(context),
+                        icon: Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: const BoxDecoration(
+                            color: Color(0xFFF3F2FF),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(
+                            Icons.local_cafe_rounded,
+                            color: Color(0xFF95416C),
+                            size: 20,
+                          ),
+                        ),
+                        tooltip: 'Coffee Break Reset',
                       ),
-                    ),
-                    tooltip: 'Coffee Break Reset',
+                    ],
                   ),
                 ],
               ),
@@ -382,7 +428,7 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                         final title = feedItem['title'] ?? feedItem['sender_name'] ?? 'Broadcast';
                         final body = feedItem['body'] ?? '';
                         final timeRaw = feedItem['created_at']?.toString() ?? '';
-                        final timeStr = timeRaw.isNotEmpty ? timeRaw.split('T').last.substring(0, 5) : 'Recently';
+                        final timeStr = _formatLocalTimestamp(timeRaw);
 
                         IconData iconData = Icons.campaign_rounded;
                         Color iconBg = const Color(0xFFEFF6FF);

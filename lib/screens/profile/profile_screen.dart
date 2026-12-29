@@ -27,6 +27,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
   int _deskStretchesCount = 0;
   int _stressLessonsCount = 0;
   String _upcomingApprovedLeave = 'No Upcoming Approved Leave';
+  String _todayShiftSummary = 'Not clocked in today';
+  String _weeklyShiftSummary = '0 shifts • 0m total';
+  int _totalWorkSessionsCount = 0;
+  String _lastTrackedLocation = 'No location logged yet';
 
   @override
   void initState() {
@@ -41,28 +45,96 @@ class _ProfileScreenState extends State<ProfileScreen> {
       if (chatHistoryStr != null && chatHistoryStr.isNotEmpty) {
         try {
           final List list = jsonDecode(chatHistoryStr);
-          _mochiChatCount = list.where((m) => m['is_user'] == false).length;
+          _mochiChatCount = list
+              .where((m) => m['isUser'] == false || m['is_user'] == false)
+              .length;
         } catch (_) {}
       }
 
-      _boxBreathingCount = prefs.getInt('box_breathing_count') ?? 6;
-      _deskStretchesCount = prefs.getInt('desk_stretches_count') ?? 4;
-      _stressLessonsCount = prefs.getInt('stress_lessons_count') ?? 3;
+      _boxBreathingCount = prefs.getInt('box_breathing_count') ?? 0;
+      _deskStretchesCount = prefs.getInt('desk_stretches_count') ?? 0;
+      _stressLessonsCount = prefs.getInt('stress_lessons_count') ?? 0;
 
-      // Query real approved leaves from Supabase
+      // Query real approved leaves and work_sessions from Supabase
       final user = SupabaseService.instance.currentUser;
       if (user != null) {
-        final res = await SupabaseService.instance.client
-            .from('leave_requests')
-            .select()
-            .eq('user_id', user.id)
-            .eq('status', 'approved')
-            .order('created_at', ascending: false)
-            .limit(1);
-        if (res.isNotEmpty) {
-          final leave = res.first;
+        final results = await Future.wait([
+          SupabaseService.instance.client
+              .from('leave_requests')
+              .select()
+              .eq('user_id', user.id)
+              .eq('status', 'approved')
+              .order('created_at', ascending: false)
+              .limit(1),
+          SupabaseService.instance.getWorkSessionHistory(),
+        ]);
+
+        final leaveRes = results[0];
+        if (leaveRes.isNotEmpty) {
+          final leave = leaveRes.first;
           _upcomingApprovedLeave =
               '${leave['start_date']} to ${leave['end_date']} (${leave['leave_type']})';
+        }
+
+        final sessions = results[1];
+        _totalWorkSessionsCount = sessions.length;
+        if (sessions.isNotEmpty) {
+          final now = DateTime.now();
+          final todayStart = DateTime(now.year, now.month, now.day);
+          final weekStart = todayStart.subtract(const Duration(days: 6));
+
+          Duration todayDur = Duration.zero;
+          Duration weekDur = Duration.zero;
+          int weekCount = 0;
+          bool activeToday = false;
+
+          for (final s in sessions) {
+            final rawIn = s['clock_in_time']?.toString();
+            final rawOut = s['clock_out_time']?.toString();
+            final clockIn =
+                rawIn != null ? DateTime.tryParse(rawIn)?.toLocal() : null;
+            if (clockIn == null) continue;
+            final clockOut =
+                rawOut != null ? DateTime.tryParse(rawOut)?.toLocal() : now;
+            if (clockOut == null || !clockOut.isAfter(clockIn)) continue;
+
+            final dur = clockOut.difference(clockIn);
+            if (!clockIn.isBefore(todayStart)) {
+              todayDur += dur;
+              if (rawOut == null) activeToday = true;
+            }
+            if (!clockIn.isBefore(weekStart)) {
+              weekDur += dur;
+              weekCount++;
+            }
+          }
+
+          String fmtDur(Duration d) {
+            final m = d.inMinutes;
+            if (m <= 0) return d.inSeconds > 0 ? '${d.inSeconds}s' : '0m';
+            final h = m ~/ 60;
+            final rem = m % 60;
+            return h > 0 ? '${h}h ${rem}m' : '${rem}m';
+          }
+
+          if (todayDur.inSeconds > 0) {
+            _todayShiftSummary = activeToday
+                ? 'Active • ${fmtDur(todayDur)} so far'
+                : '${fmtDur(todayDur)} logged today';
+          } else {
+            _todayShiftSummary = 'Not clocked in today';
+          }
+
+          _weeklyShiftSummary = '$weekCount shifts • ${fmtDur(weekDur)} total';
+
+          final latest = sessions.first;
+          final loc = (latest['clock_out_location_name'] ??
+                  latest['clock_in_location_name'])
+              ?.toString()
+              .trim();
+          if (loc != null && loc.isNotEmpty) {
+            _lastTrackedLocation = loc;
+          }
         }
       }
     } catch (e) {
@@ -201,12 +273,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (hq.isNotEmpty) filledFields++;
 
     final double profileProgress =
-        ((filledFields / 4.0) * 100).clamp(25.0, 100.0) / 100.0;
+        ((filledFields / 4.0) * 100).clamp(0.0, 100.0) / 100.0;
 
     final int totalWellbeingSessions =
-        _mochiChatCount + _boxBreathingCount + _deskStretchesCount;
+        _mochiChatCount + _boxBreathingCount + _deskStretchesCount + _stressLessonsCount;
     final double wellbeingProgress =
-        ((totalWellbeingSessions / 15.0) * 100).clamp(20.0, 100.0) / 100.0;
+        ((totalWellbeingSessions / 15.0) * 100).clamp(0.0, 100.0) / 100.0;
+
+    final double shiftProgress = _totalWorkSessionsCount > 0 ? 1.0 : 0.0;
 
     return [
       {
@@ -221,17 +295,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
         'title': 'Employee Joy & Emotional Wellbeing',
         'role': 'Active Participant',
         'progress': wellbeingProgress,
-        'status': wellbeingProgress >= 0.8
-            ? 'Excellent Rhythm'
-            : 'Building Habit',
+        'status': totalWellbeingSessions == 0
+            ? 'Not Started'
+            : (wellbeingProgress >= 0.8 ? 'Excellent Rhythm' : 'Building Habit'),
         'color': const Color(0xFF95416C),
         'bgColor': const Color(0xFFF3F2FF),
       },
       {
         'title': 'Location & Shift Verification',
-        'role': 'Active Contributor',
-        'progress': 0.90,
-        'status': 'Verified Active',
+        'role': 'Attendance',
+        'progress': shiftProgress,
+        'status': _totalWorkSessionsCount > 0
+            ? 'Verified ($_totalWorkSessionsCount shifts)'
+            : 'No Shifts Logged',
         'color': const Color(0xFF047857),
         'bgColor': const Color(0xFFE6F7F0),
       },
@@ -670,16 +746,24 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       icon: Icons.access_time_filled_rounded,
                       iconColor: AppTheme.primaryRust,
                       bgColor: const Color(0xFFFFF0EB),
-                      title: 'Core Shift Hours',
-                      value: '9:00 AM - 5:30 PM (EST)',
+                      title: 'Today’s Shift',
+                      value: _todayShiftSummary,
                     ),
                     const Divider(height: 22, color: Color(0xFFF3F2FF)),
                     _buildScheduleRow(
-                      icon: Icons.chat_bubble_rounded,
+                      icon: Icons.calendar_today_rounded,
                       iconColor: const Color(0xFF047857),
                       bgColor: const Color(0xFFE6F7F0),
-                      title: 'Preferred Contact Window',
-                      value: '10:00 AM - 4:00 PM EST',
+                      title: 'Last 7 Days',
+                      value: _weeklyShiftSummary,
+                    ),
+                    const Divider(height: 22, color: Color(0xFFF3F2FF)),
+                    _buildScheduleRow(
+                      icon: Icons.location_on_rounded,
+                      iconColor: const Color(0xFF0284C7),
+                      bgColor: const Color(0xFFE0F2FE),
+                      title: 'Last Tracked Location',
+                      value: _lastTrackedLocation,
                     ),
                     const Divider(height: 22, color: Color(0xFFF3F2FF)),
                     _buildScheduleRow(

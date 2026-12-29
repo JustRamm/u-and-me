@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import '../../services/supabase_service.dart';
+import '../../services/user_preferences_store.dart';
 import '../../widgets/dissolve_stress_modal.dart';
 
 class SoundingBoardScreen extends StatefulWidget {
@@ -41,11 +43,30 @@ class _SoundingBoardScreenState
     DissolveStressModal.show(context, initialText: text, autoTrigger: true);
   }
 
-  void _requestPeerMentor() {
+  Future<void> _requestPeerMentor() async {
     setState(() {
       _isAnonymousMentorRequested = true;
     });
 
+    try {
+      final user = SupabaseService.instance.currentUser;
+      final companyName = UserPreferencesStore.getCompany();
+      await SupabaseService.instance.client.from('peer_mentor_requests').insert({
+        if (user != null) 'user_id': user.id,
+        if (companyName.isNotEmpty) 'company_name': companyName,
+        'is_anonymous': true,
+        'status': 'pending',
+        'created_at': DateTime.now().toIso8601String(),
+      });
+    } catch (_) {
+      await SupabaseService.instance.postTeamBroadcast(
+        eventType: 'peer_mentor_request',
+        title: 'Anonymous Peer Mentor Request',
+        body: 'A team member requested an anonymous peer mentor check-in.',
+      );
+    }
+
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Row(

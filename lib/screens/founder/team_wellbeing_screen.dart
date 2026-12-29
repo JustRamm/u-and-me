@@ -1,18 +1,170 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import '../../services/supabase_service.dart';
 
-class TeamWellbeingScreen extends StatelessWidget {
+class TeamWellbeingScreen extends StatefulWidget {
   const TeamWellbeingScreen({super.key});
 
   @override
+  State<TeamWellbeingScreen> createState() => _TeamWellbeingScreenState();
+}
+
+class _TeamWellbeingScreenState extends State<TeamWellbeingScreen> {
+  bool _isLoading = true;
+  String _moraleLabel = '—';
+  String _moraleSub = 'No mood logs yet';
+  int _kudosTotal = 0;
+  int _kudosThisWeek = 0;
+  String _burnoutLabel = '—';
+  String _burnoutSub = 'Awaiting check-ins';
+  String _reliabilityLabel = '—';
+  String _totalHoursSub = '0m logged';
+  List<Map<String, dynamic>> _dailyStressData = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadRealWellbeingData();
+  }
+
+  Future<void> _loadRealWellbeingData() async {
+    setState(() => _isLoading = true);
+    try {
+      final client = SupabaseService.instance.client;
+      final teammates = await SupabaseService.instance.getCompanyTeammates();
+      final userIds = teammates
+          .map((e) => e['id']?.toString() ?? '')
+          .where((id) => id.isNotEmpty)
+          .toList();
+
+      final now = DateTime.now();
+      final weekAgo = now.subtract(const Duration(days: 7)).toIso8601String();
+
+      List<dynamic> moodRows = [];
+      if (userIds.isNotEmpty) {
+        try {
+          moodRows = await client
+              .from('mochi_mood_logs')
+              .select('score, created_at')
+              .inFilter('user_id', userIds)
+              .gte('created_at', weekAgo);
+        } catch (_) {}
+      }
+
+      List<dynamic> nglRows = [];
+      try {
+        nglRows = await client
+            .from('ngl_notes')
+            .select('created_at')
+            .order('created_at', ascending: false);
+      } catch (_) {}
+
+      final sessionsMap =
+          await SupabaseService.instance.getCompanyWorkSessionsByUser(userIds);
+
+      // 1. Morale & Burnout from real mood logs (score 1..10)
+      if (moodRows.isNotEmpty) {
+        double sumScore = 0;
+        for (final r in moodRows) {
+          sumScore += ((r['score'] as num?)?.toDouble() ?? 5.0);
+        }
+        final avgScore = sumScore / moodRows.length;
+        final moralePct = ((avgScore / 10.0) * 100).round().clamp(0, 100);
+        _moraleLabel = '$moralePct%';
+        _moraleSub = 'From ${moodRows.length} mood logs (7d)';
+        if (avgScore >= 7.0) {
+          _burnoutLabel = 'Low';
+          _burnoutSub = 'Healthy team pace';
+        } else if (avgScore >= 4.5) {
+          _burnoutLabel = 'Moderate';
+          _burnoutSub = 'Monitor workload';
+        } else {
+          _burnoutLabel = 'Elevated';
+          _burnoutSub = 'Team needs support';
+        }
+      }
+
+      // 2. Kudos from ngl_notes
+      _kudosTotal = nglRows.length;
+      final weekStart = DateTime(now.year, now.month, now.day)
+          .subtract(const Duration(days: 6));
+      _kudosThisWeek = nglRows.where((r) {
+        final dt = DateTime.tryParse(r['created_at']?.toString() ?? '')?.toLocal();
+        return dt != null && !dt.isBefore(weekStart);
+      }).length;
+
+      // 3. Shift reliability & total hours from real work_sessions
+      int totalSessions = 0;
+      int completedSessions = 0;
+      int totalMinutes = 0;
+      for (final list in sessionsMap.values) {
+        for (final s in list) {
+          totalSessions++;
+          final rawIn = s['clock_in_time']?.toString();
+          final rawOut = s['clock_out_time']?.toString();
+          final cIn = rawIn != null ? DateTime.tryParse(rawIn)?.toLocal() : null;
+          final cOut = rawOut != null ? DateTime.tryParse(rawOut)?.toLocal() : null;
+          if (cIn != null && cOut != null && cOut.isAfter(cIn)) {
+            completedSessions++;
+            totalMinutes += cOut.difference(cIn).inMinutes;
+          }
+        }
+      }
+      if (totalSessions > 0) {
+        final rel = (completedSessions / totalSessions) * 100.0;
+        _reliabilityLabel = '${rel.toStringAsFixed(1)}%';
+        final hrs = totalMinutes ~/ 60;
+        final mins = totalMinutes % 60;
+        _totalHoursSub = hrs > 0 ? '${hrs}h ${mins}m logged' : '${mins}m logged';
+      }
+
+      // 4. Last 5 days daily breakdown
+      const dayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+      final List<Map<String, dynamic>> daily = [];
+      for (int offset = 4; offset >= 0; offset--) {
+        final day = DateTime(now.year, now.month, now.day)
+            .subtract(Duration(days: offset));
+        final nextDay = day.add(const Duration(days: 1));
+
+        final dayMoods = moodRows.where((r) {
+          final dt =
+              DateTime.tryParse(r['created_at']?.toString() ?? '')?.toLocal();
+          return dt != null && !dt.isBefore(day) && dt.isBefore(nextDay);
+        }).toList();
+
+        int stressPct = 0;
+        if (dayMoods.isNotEmpty) {
+          double avg = 0;
+          for (final m in dayMoods) {
+            avg += ((m['score'] as num?)?.toDouble() ?? 5.0);
+          }
+          avg /= dayMoods.length;
+          stressPct = ((10.0 - avg) * 10).round().clamp(0, 100);
+        }
+
+        final dayKudos = nglRows.where((r) {
+          final dt =
+              DateTime.tryParse(r['created_at']?.toString() ?? '')?.toLocal();
+          return dt != null && !dt.isBefore(day) && dt.isBefore(nextDay);
+        }).length;
+
+        daily.add({
+          'day': dayNames[day.weekday - 1],
+          'stress': stressPct,
+          'kudos': dayKudos,
+        });
+      }
+      _dailyStressData = daily;
+    } catch (e) {
+      debugPrint('Error loading real wellbeing data: $e');
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final List<Map<String, dynamic>> dailyStressData = [
-      {'day': 'Mon', 'stress': 65, 'kudos': 12},
-      {'day': 'Tue', 'stress': 42, 'kudos': 18},
-      {'day': 'Wed', 'stress': 35, 'kudos': 24},
-      {'day': 'Thu', 'stress': 28, 'kudos': 31},
-      {'day': 'Fri', 'stress': 18, 'kudos': 42},
-    ];
+    final List<Map<String, dynamic>> dailyStressData = _dailyStressData;
 
     return Scaffold(
       backgroundColor: const Color(0xFFFAF8FF),
@@ -75,8 +227,8 @@ class TeamWellbeingScreen extends StatelessWidget {
                 Expanded(
                   child: _buildMetricTile(
                     title: 'Team Morale',
-                    value: '92%',
-                    change: '+4.2% vs last week',
+                    value: _isLoading ? '...' : _moraleLabel,
+                    change: _moraleSub,
                     icon: Icons.sentiment_very_satisfied_rounded,
                     color: const Color(0xFF006C53),
                     bgColor: const Color(0xFFEBF7F5),
@@ -86,8 +238,8 @@ class TeamWellbeingScreen extends StatelessWidget {
                 Expanded(
                   child: _buildMetricTile(
                     title: 'Kudos Sent',
-                    value: '127',
-                    change: '32 notes this week',
+                    value: _isLoading ? '...' : '$_kudosTotal',
+                    change: '$_kudosThisWeek notes this week',
                     icon: Icons.favorite_rounded,
                     color: const Color(0xFFAB3500),
                     bgColor: const Color(0xFFFFF0EB),
@@ -103,8 +255,8 @@ class TeamWellbeingScreen extends StatelessWidget {
                 Expanded(
                   child: _buildMetricTile(
                     title: 'Burnout Index',
-                    value: 'Low',
-                    change: 'Optimal work pace',
+                    value: _isLoading ? '...' : _burnoutLabel,
+                    change: _burnoutSub,
                     icon: Icons.health_and_safety_rounded,
                     color: const Color(0xFF00AE88),
                     bgColor: const Color(0xFFEBF7F5),
@@ -114,8 +266,8 @@ class TeamWellbeingScreen extends StatelessWidget {
                 Expanded(
                   child: _buildMetricTile(
                     title: 'Shift Reliability',
-                    value: '98.4%',
-                    change: '142 total hours',
+                    value: _isLoading ? '...' : _reliabilityLabel,
+                    change: _totalHoursSub,
                     icon: Icons.access_time_rounded,
                     color: const Color(0xFF95416C),
                     bgColor: const Color(0xFFF3F2FF),

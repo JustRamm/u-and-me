@@ -12,6 +12,7 @@ import '../chat/call_screen.dart';
 import '../../widgets/custom_bottom_nav_bar.dart';
 import '../../services/supabase_service.dart';
 import '../../services/user_preferences_store.dart';
+import '../../services/daily_quest_service.dart';
 import '../../services/push_notification_service.dart';
 
 class MainNavigationScreen extends StatefulWidget {
@@ -39,6 +40,25 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     _checkShiftRestoredBanner();
     _listenForIncomingCalls();
     _listenForIncomingMessages();
+    _checkIncompleteQuestNotification();
+  }
+
+  Future<void> _checkIncompleteQuestNotification() async {
+    await Future.delayed(const Duration(seconds: 2));
+    if (!mounted) return;
+    final incompleteQuest =
+        await DailyQuestService.instance.consumeIncompleteQuestForMochiNudge();
+    if (incompleteQuest == null) return;
+
+    final rawName = UserPreferencesStore.getUserName().trim();
+    final firstName = rawName.isNotEmpty ? rawName.split(' ').first : 'bestie';
+
+    await PushNotificationService.instance.showMochiNotification(
+      title: 'Psst $firstName, quest check! 👀✨',
+      body:
+          'Your daily quest "$incompleteQuest" is still waiting on you—wanna knock it out real quick? 💪',
+      payload: 'mochi_quest',
+    );
   }
 
   void _listenForIncomingMessages() {

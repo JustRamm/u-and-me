@@ -17,6 +17,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
+import '../../utils/sentence_capitalization_formatter.dart';
 
 class DirectChatScreen extends StatefulWidget {
   final Map<String, dynamic> teammate;
@@ -1660,6 +1661,16 @@ class _DirectChatScreenState extends State<DirectChatScreen>
                               child: TextField(
                                 controller: _messageController,
                                 focusNode: _messageFocusNode,
+                                textCapitalization:
+                                    TextCapitalization.sentences,
+                                autocorrect: true,
+                                enableSuggestions: true,
+                                keyboardType: TextInputType.multiline,
+                                minLines: 1,
+                                maxLines: 4,
+                                inputFormatters: [
+                                  SentenceCapitalizationFormatter(),
+                                ],
                                 style: GoogleFonts.beVietnamPro(fontSize: 14),
                                 onTap: () {
                                   SystemChannels.textInput.invokeMethod(

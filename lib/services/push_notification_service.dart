@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart' show Color;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'supabase_service.dart';
 
@@ -45,6 +46,7 @@ class PushNotificationService {
     }
   }
 
+  /// Formal Workplace Notification Style (messages, leaves, approvals, broadcasts)
   Future<void> showNotification({
     required String title,
     required String body,
@@ -52,13 +54,16 @@ class PushNotificationService {
   }) async {
     await initialize();
 
-    const androidDetails = AndroidNotificationDetails(
+    final androidDetails = AndroidNotificationDetails(
       'happy_desk_channel',
-      'Happy Desk Notifications',
-      channelDescription: 'Alerts for direct messages and workplace updates',
+      'U & ME Workplace Updates',
+      channelDescription: 'Formal alerts for direct messages, leave requests, and approvals',
       importance: Importance.max,
       priority: Priority.high,
       icon: '@mipmap/ic_launcher',
+      color: const Color(0xFF171B2B),
+      subText: 'Workplace Update',
+      styleInformation: BigTextStyleInformation(body),
       playSound: true,
       enableVibration: true,
     );
@@ -68,7 +73,7 @@ class PushNotificationService {
       presentBadge: true,
       presentSound: true,
     );
-    const details = NotificationDetails(
+    final details = NotificationDetails(
       android: androidDetails,
       iOS: iosDetails,
     );
@@ -83,6 +88,51 @@ class PushNotificationService {
       );
     } catch (e) {
       debugPrint('Error showing local notification: $e');
+    }
+  }
+
+  /// Informal / Playful Mochi Companion Notification Style (daily quests & check-ins)
+  Future<void> showMochiNotification({
+    required String title,
+    required String body,
+    String? payload,
+  }) async {
+    await initialize();
+
+    final androidDetails = AndroidNotificationDetails(
+      'mochi_companion_channel',
+      'Mochi Check-ins & Quests',
+      channelDescription: 'Playful reminders and check-ins from Mochi',
+      importance: Importance.high,
+      priority: Priority.high,
+      icon: '@mipmap/ic_launcher',
+      color: const Color(0xFFFF6B35),
+      subText: 'Mochi ✨',
+      styleInformation: BigTextStyleInformation(body),
+      playSound: true,
+      enableVibration: true,
+    );
+
+    const iosDetails = DarwinNotificationDetails(
+      presentAlert: true,
+      presentBadge: true,
+      presentSound: true,
+    );
+    final details = NotificationDetails(
+      android: androidDetails,
+      iOS: iosDetails,
+    );
+
+    try {
+      await _localNotifications.show(
+        id: (DateTime.now().millisecondsSinceEpoch ~/ 1000) + 1,
+        title: title,
+        body: body,
+        notificationDetails: details,
+        payload: payload ?? 'mochi_quest',
+      );
+    } catch (e) {
+      debugPrint('Error showing Mochi notification: $e');
     }
   }
 

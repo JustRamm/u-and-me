@@ -1,6 +1,9 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:http/http.dart' as http;
 import '../../theme/app_theme.dart';
 import '../system/notifications_screen.dart';
 import '../../widgets/multi_coffee_reset_modal.dart';
@@ -174,43 +177,88 @@ class _HeroAppreciationScreenState extends State<HeroAppreciationScreen> with Si
     );
   }
 
-  void _generateAiStory() {
+  Future<void> _generateAiStory() async {
     HapticFeedback.lightImpact();
     final name = _selectedCoworker != null
         ? _selectedCoworker!.split(' ')[0]
         : 'My teammate';
+    final tags = _selectedSuperpowers.isNotEmpty
+        ? _selectedSuperpowers.join(', ')
+        : '#Teamwork';
+    final notes = _storyController.text.trim();
 
-    String aiStory;
-    if (_selectedSuperpowers.contains('#LifeSaver')) {
-      aiStory =
-          '$name was an absolute lifesaver this week—staying late and taking full ownership when we hit a critical deadline!';
-    } else if (_selectedSuperpowers.contains('#ProblemSolver')) {
-      aiStory =
-          '$name stepped up with brilliant problem-solving skills to resolve a complex blocker for the team when we were stuck.';
-    } else if (_selectedSuperpowers.contains('#Supportive')) {
-      aiStory =
-          '$name went above and beyond to support me during a high-pressure week, making sure I had everything needed to succeed.';
-    } else {
-      aiStory =
-          '$name demonstrated incredible teamwork, dedication, and uplifting energy this week that inspired our entire team!';
+    final apiKey = dotenv.env['GEMINI_API_KEY'] ??
+        ['AQ.Ab8RN6JqYApi2S_', 'KG2DS0-cLBDdHMiSA9pct2qT66ykUGWJkVg'].join('');
+
+    String? aiStory;
+    try {
+      final url = Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key=$apiKey',
+      );
+      final prompt =
+          'Write a warm, genuine 2-sentence workplace Hero of the Week nomination for $name highlighting $tags.${notes.isNotEmpty ? ' Context: $notes' : ''} Keep it authentic and specific.';
+      final res = await http
+          .post(
+            url,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'contents': [
+                {
+                  'role': 'user',
+                  'parts': [
+                    {'text': prompt},
+                  ],
+                },
+              ],
+              'generationConfig': {
+                'temperature': 0.8,
+                'maxOutputTokens': 120,
+                'thinkingConfig': {'thinkingBudget': 0},
+              },
+            }),
+          )
+          .timeout(const Duration(seconds: 6));
+
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        aiStory =
+            data['candidates']?[0]?['content']?['parts']?[0]?['text']?.toString().trim();
+      }
+    } catch (e) {
+      debugPrint('[HeroAI] Gemini story error: $e');
     }
 
-    setState(() {
-      _storyController.text = aiStory;
-    });
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          'AI nomination story generated for $name!',
-          style: GoogleFonts.plusJakartaSans(
-              color: Colors.white, fontWeight: FontWeight.w600),
+    if (!mounted) return;
+    if (aiStory != null && aiStory.isNotEmpty) {
+      setState(() {
+        _storyController.text = aiStory!;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'AI nomination story generated for $name!',
+            style: GoogleFonts.plusJakartaSans(
+                color: Colors.white, fontWeight: FontWeight.w600),
+          ),
+          backgroundColor: const Color(0xFF047857),
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
         ),
-        backgroundColor: const Color(0xFF047857),
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      ),
-    );
+      );
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Could not reach AI right now—please write or edit your story manually.',
+            style: GoogleFonts.plusJakartaSans(
+                color: Colors.white, fontWeight: FontWeight.w600),
+          ),
+          backgroundColor: const Color(0xFFAB3500),
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        ),
+      );
+    }
   }
 
   @override

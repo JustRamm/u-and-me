@@ -23,6 +23,7 @@ import '../../services/user_preferences_store.dart';
 import '../../services/sound_service.dart';
 import '../../services/offline_sync_service.dart';
 import '../../services/supabase_service.dart';
+import '../../services/daily_quest_service.dart';
 import '../mochi/sounding_board_screen.dart';
 import '../founder/founder_analytics_screen.dart';
 import '../../widgets/notification_bell_widget.dart';
@@ -134,7 +135,12 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _loadDynamicQuests() async {
     final List<Map<String, String>> result = [];
+    bool completedToday = false;
     try {
+      final todayQuest = await DailyQuestService.instance.getTodayQuest();
+      completedToday = await DailyQuestService.instance.isTodayQuestCompleted();
+      result.add(todayQuest);
+
       final String lifeCtx =
           (await UserPreferencesStore.getMochiLifeContextSummary()).toLowerCase();
       final String openThreads =
@@ -163,12 +169,12 @@ class _HomeScreenState extends State<HomeScreen> {
         result.addAll(_growthConfidenceQuests);
       }
 
-      final daySeed = DateTime.now().day;
+      final daySeed = DateTime.now().difference(DateTime(DateTime.now().year, 1, 1)).inDays;
       final rotatedGeneral = List<Map<String, String>>.from(_generalQuestsPool);
       rotatedGeneral.shuffle(math.Random(daySeed));
 
       for (var q in rotatedGeneral) {
-        if (result.length >= 4) break;
+        if (result.length >= 5) break;
         if (!result.any((existing) => existing['title'] == q['title'])) {
           result.add(q);
         }
@@ -181,6 +187,7 @@ class _HomeScreenState extends State<HomeScreen> {
       setState(() {
         _quests = result.isNotEmpty ? result : List.from(_generalQuestsPool);
         _currentQuestIndex = 0;
+        _isQuestCompleted = completedToday;
       });
     }
   }
@@ -191,6 +198,9 @@ class _HomeScreenState extends State<HomeScreen> {
       _isQuestCompleted = true;
       _nglEntries++;
     });
+    if (_currentQuestIndex == 0) {
+      DailyQuestService.instance.completeTodayQuest();
+    }
 
     final questReward = _quests[_currentQuestIndex % _quests.length]['reward'] ?? '+1 NGL Note';
     ScaffoldMessenger.of(context).showSnackBar(

@@ -65,12 +65,10 @@ class _FounderLeaveApprovalsModalState
       }
     });
 
-    if (!requestId.startsWith('mock-')) {
-      await SupabaseService.instance.updateLeaveRequestStatus(
-        requestId: requestId,
-        status: newStatus,
-      );
-    }
+    await SupabaseService.instance.updateLeaveRequestStatus(
+      requestId: requestId,
+      status: newStatus,
+    );
 
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(

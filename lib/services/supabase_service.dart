@@ -766,6 +766,36 @@ class SupabaseService {
     }
   }
 
+  // Fetch Work Sessions for a list of company user IDs (for Founder Analytics)
+  Future<Map<String, List<Map<String, dynamic>>>> getCompanyWorkSessionsByUser(
+    List<String> userIds,
+  ) async {
+    await init();
+    if (userIds.isEmpty) return {};
+    try {
+      final since = DateTime.now()
+          .subtract(const Duration(days: 14))
+          .toIso8601String();
+      final res = await client
+          .from('work_sessions')
+          .select()
+          .inFilter('user_id', userIds)
+          .gte('clock_in_time', since)
+          .order('clock_in_time', ascending: false);
+
+      final Map<String, List<Map<String, dynamic>>> grouped = {};
+      for (final row in res) {
+        final uid = row['user_id']?.toString() ?? '';
+        if (uid.isEmpty) continue;
+        grouped.putIfAbsent(uid, () => []).add(Map<String, dynamic>.from(row));
+      }
+      return grouped;
+    } catch (e) {
+      debugPrint('Error fetching company work sessions: $e');
+      return {};
+    }
+  }
+
   // 5. Submit Leave Request
   Future<void> submitLeaveRequest({
     required String leaveType,
