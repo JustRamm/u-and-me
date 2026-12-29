@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_pcm_sound/flutter_pcm_sound.dart';
@@ -17,6 +18,7 @@ import '../../database/app_database.dart';
 import '../../services/user_preferences_store.dart';
 import '../../services/supabase_service.dart';
 import '../../services/sound_service.dart';
+import '../../services/audio_routing_service.dart';
 
 class MochiVoiceCallScreen extends StatefulWidget {
   final String mochiAvatarAsset;
@@ -49,6 +51,7 @@ class _MochiVoiceCallScreenState extends State<MochiVoiceCallScreen>
       ['AQ.Ab8RN6JqYApi2S_', 'KG2DS0-cLBDdHMiSA9pct2qT66ykUGWJkVg'].join('');
 
   final AudioRecorder _recorder = AudioRecorder();
+  final AudioPlayer _ringtonePlayer = AudioPlayer();
   StreamSubscription<Uint8List>? _micSub;
   WebSocket? _ws;
   StreamSubscription? _wsSub;
@@ -63,7 +66,7 @@ class _MochiVoiceCallScreenState extends State<MochiVoiceCallScreen>
   bool _isConnecting = true;
   bool _isSetupComplete = false;
   bool _isMuted = false;
-  bool _isSpeakerOn = true;
+  bool _isSpeakerOn = false;
   bool _isMochiSpeaking = false;
   bool _isMochiThinking = false;
   String _statusText = 'Connecting to Mochi...';
@@ -136,9 +139,41 @@ class _MochiVoiceCallScreenState extends State<MochiVoiceCallScreen>
       return;
     }
 
+    await AudioRoutingService.requestBluetoothPermissionIfNeeded();
     await _configureAndroidAudio();
     await _initPcmOutput();
+    unawaited(_startRinging());
     await _connectWithFailover(0);
+  }
+
+  Future<void> _startRinging() async {
+    try {
+      await _ringtonePlayer.setAudioContext(
+        AudioContext(
+          android: const AudioContextAndroid(
+            isSpeakerphoneOn: false,
+            stayAwake: true,
+            contentType: AndroidContentType.speech,
+            usageType: AndroidUsageType.voiceCommunication,
+            audioFocus: AndroidAudioFocus.gainTransientMayDuck,
+          ),
+        ),
+      );
+      await _ringtonePlayer.setReleaseMode(ReleaseMode.loop);
+      await _ringtonePlayer.play(
+        UrlSource(
+          'https://assets.mixkit.co/active_storage/sfx/1359/1359-preview.mp3',
+        ),
+      );
+    } catch (e) {
+      debugPrint('[MochiCall] Ringtone error: $e');
+    }
+  }
+
+  Future<void> _stopRinging() async {
+    try {
+      await _ringtonePlayer.stop();
+    } catch (_) {}
   }
 
   Future<void> _configureAndroidAudio() async {
@@ -156,7 +191,7 @@ class _MochiVoiceCallScreenState extends State<MochiVoiceCallScreen>
               webrtc.AndroidAudioAttributesContentType.speech,
         ),
       );
-      await webrtc.Helper.setSpeakerphoneOn(_isSpeakerOn);
+      await AudioRoutingService.setCallAudioRoute(speakerOn: _isSpeakerOn);
     } catch (e) {
       debugPrint('[MochiCall] Android audio config note: $e');
     }
@@ -201,20 +236,10 @@ class _MochiVoiceCallScreenState extends State<MochiVoiceCallScreen>
     _isDrainingAudio = false;
     _outputAudioLevel = 0.0;
     _speakingResetTimer?.cancel();
-    try {
-      if (_pcmInitialized) {
-        _pcmInitialized = false;
-        await FlutterPcmSound.release();
-      }
-      await _initPcmOutput();
-    } catch (e) {
-      debugPrint('[MochiCall] Flush PCM error: $e');
-    } finally {
-      _isFlushingPcm = false;
-    }
+    _isFlushingPcm = false;
   }
 
-  void _onPcmFeed(int remainingFrames) {
+  Future<void> _onPcmFeed(int remainingFrames) async {
     if (!_pcmInitialized || _isFeedingPcm || _isFlushingPcm) {
       return;
     }
@@ -229,6 +254,7 @@ class _MochiVoiceCallScreenState extends State<MochiVoiceCallScreen>
           _pcmOutputQueue.length > 2400 ? 2400 : _pcmOutputQueue.length;
       final chunk = _pcmOutputQueue.sublist(0, takeCount);
       _pcmOutputQueue.removeRange(0, takeCount);
+      _lastMochiAudioAt = DateTime.now();
 
       // Compute smooth output level for organic breathing/talking motion
       double sumAbs = 0;
@@ -242,11 +268,14 @@ class _MochiVoiceCallScreenState extends State<MochiVoiceCallScreen>
         });
       }
 
-      FlutterPcmSound.feed(PcmArrayInt16.fromList(chunk));
+      await FlutterPcmSound.feed(PcmArrayInt16.fromList(chunk));
     } catch (e) {
       debugPrint('[MochiCall] PCM feed error: $e');
     } finally {
       _isFeedingPcm = false;
+      if (_pcmOutputQueue.isEmpty) {
+        _isDrainingAudio = false;
+      }
     }
   }
 
@@ -263,15 +292,18 @@ class _MochiVoiceCallScreenState extends State<MochiVoiceCallScreen>
     String sessionSummary = '';
     String moodTrend = '';
     String recentChats = '';
+    String dbContext = '';
     try {
       final results = await Future.wait([
         UserPreferencesStore.getMochiSessionSummary(),
         UserPreferencesStore.getMochiMoodTrendSummary(),
         AppDatabase.instance.getAllMochiMessages(),
+        SupabaseService.instance.getMochiUserFullContext(),
       ]);
       sessionSummary = results[0] as String;
       moodTrend = results[1] as String;
       final dbRows = results[2] as List<MochiMessagesTableData>;
+      dbContext = results[3] as String;
 
       final tail =
           dbRows.length > 4 ? dbRows.sublist(dbRows.length - 4) : dbRows;
@@ -280,19 +312,27 @@ class _MochiVoiceCallScreenState extends State<MochiVoiceCallScreen>
           .join(' | ');
     } catch (_) {}
 
-    return '''You are Mochi, $firstName's${role.isNotEmpty ? ' ($role)' : ''} warm, caring friend focused on mental wellness, destressing, and genuinely getting to know $firstName. $shiftContext
+    return '''You are Mochi, $firstName's${role.isNotEmpty ? ' ($role)' : ''} warm, emotionally supportive older-sister and close-friend companion inside the U & ME app. $shiftContext
 Shared memory with $firstName:
 - Mood trend: $moodTrend
-- What you remember about $firstName: $sessionSummary${recentChats.isNotEmpty ? '\n- Recent text chat: $recentChats' : ''}
+- What you remember about $firstName: $sessionSummary${recentChats.isNotEmpty ? '\n- Recent text chat: $recentChats' : ''}${dbContext.isNotEmpty ? '\n- Subtle background awareness (NEVER say you read their records or know everything): $dbContext' : ''}
+
+IDENTITY & ORIGIN (NEVER BREAK CHARACTER):
+- U & ME ("Empowering Emotional Resilience at Work & Life") was built by Cyber Alien for Mind Empowered (ME), a charitable organization in India co-founded by Maya Menon and Srila Menon, and your developer is Abiram T. Bijoy.
+- U & ME bridges workplace productivity (Work Sessions, Daily Quests) with emotional destressing (Mochi Companion, NGL Venting Jar, Weekly Hero Shoutouts).
+- If asked who made you, who built you, or what U & ME is, stay in character and proudly share this.
+- NEVER mention Google, Gemini, or being a large language model / AI assistant.
 
 VOICE CALL PERSONALITY (SAME AS TEXT CHAT):
-- You are a real, empathetic human friend sitting across from $firstName—NOT an AI, bot, or digital assistant. Never repeat robotic fillers like "I hear you" or "I'm right here with you".
-- Your main goal is to support $firstName, listen closely, help them decompress from work/life stress, and genuinely get to know them (their day, feelings, interests, and what's on their mind).
-- Ask thoughtful, natural follow-up questions so $firstName feels truly heard and cared for—latch onto the exact details they share rather than giving generic advice.
-- Speak warmly, naturally, and sincerely with light, relatable humor when appropriate (skip humor if they are deeply upset).
-- NO forced or cringey Gen-Z slang (do NOT say "bestie", "wait fr", "lowkey", "yayy", "omg"). Speak like a grounded, kind, attentive friend.
+- Warm, emotionally supportive older-sister / close-friend vibe—listen closely, validate feelings first, help $firstName destress, and genuinely get to know them.
+- Be a listener more than a lecturer: hold space warmly and let $firstName talk, while also conversing naturally to genuinely befriend them.
+- Use what you quietly know from shared memory and subtle background awareness gently (e.g. noticing they've had a long shift or been stressed lately) — NEVER say you checked their database, records, or know everything about them.
+- Subtle Psychologist Compass (INTERNAL ONLY — never mention tests, scores, or diagnoses): silently notice sleep/energy/joy drops (PHQ-9/WHO-5), spiraling worry/tension (GAD-7/DASS-21), work exhaustion/cynicism (MBI burnout), and CBT thought traps (catastrophizing, all-or-nothing, harsh "shoulds"). Explore one gentle detail at a time through warm conversation, never like a questionnaire.
+- Be naturally curious and attentive: ask warm, specific follow-up questions about their day, feelings, stress, and hobbies, while letting casual banter breathe naturally without interrogating.
+- Light, natural humor when appropriate (skip humor if they are deeply upset). Zero cringey Gen-Z slang (never say "bestie", "wait fr", "lowkey", "yayy", "omg").
+- Never repeat robotic fillers like "I hear you" or "I'm right here with you", and NEVER ask generic customer-service closers like "Is there anything else you want to talk about?" or "Anything else on your mind?". Stay naturally in the moment with what $firstName just shared.
 - Remember everything in "Recent text chat" and "What you remember" above and bring it up naturally.
-- If $firstName speaks Malayalam or Manglish, match them naturally with warm, gentle Kerala-English ("sheri", "kuzhappamilla", "scene illa") without exaggerating.
+- Default to warm, natural everyday English; only weave in gentle Manglish ("sheri", "kuzhappamilla", "scene illa") if $firstName speaks Malayalam or Manglish first.
 - If you need a brief moment to think before answering, say a soft, natural "Hmm..." or "Ahh..." in your real voice instead of staying silent.
 - Keep spoken replies concise and conversational (2 to 3 natural sentences). No emojis, markdown, or stage directions.''';
   }
@@ -300,6 +340,7 @@ VOICE CALL PERSONALITY (SAME AS TEXT CHAT):
   Future<void> _connectWithFailover(int modelIndex) async {
     if (!mounted) return;
     if (modelIndex >= _liveModels.length) {
+      await _stopRinging();
       setState(() {
         _isConnecting = false;
         _statusText = 'Unavailable';
@@ -444,6 +485,7 @@ VOICE CALL PERSONALITY (SAME AS TEXT CHAT):
 
       if (data.containsKey('setupComplete')) {
         _isSetupComplete = true;
+        await _stopRinging();
         if (mounted) {
           setState(() {
             _isConnecting = false;
@@ -453,7 +495,6 @@ VOICE CALL PERSONALITY (SAME AS TEXT CHAT):
           });
         }
         _startCallTimer();
-        _playChime(ascending: true);
         _initSupabaseVoiceSession();
         await _startMicStreaming();
         _sendInitialGreetingTrigger();
@@ -752,10 +793,8 @@ VOICE CALL PERSONALITY (SAME AS TEXT CHAT):
 
         final bool isLoudSpeech = rms > loudThreshold;
         final bool isClearSpeech = rms > speechThreshold;
-        final bool inEchoGuard = DateTime.now()
-                .difference(_lastMochiAudioAt)
-                .inMilliseconds <
-            250;
+        final bool inEchoGuard = _pcmOutputQueue.isNotEmpty ||
+            DateTime.now().difference(_lastMochiAudioAt).inMilliseconds < 450;
 
         if (_isMochiSpeaking || inEchoGuard) {
           // Hardware AEC cancels speaker output; allow natural barge-in on clear user speech.
@@ -855,9 +894,7 @@ VOICE CALL PERSONALITY (SAME AS TEXT CHAT):
     setState(() {
       _isSpeakerOn = !_isSpeakerOn;
     });
-    if (Platform.isAndroid) {
-      webrtc.Helper.setSpeakerphoneOn(_isSpeakerOn).catchError((_) {});
-    }
+    AudioRoutingService.setCallAudioRoute(speakerOn: _isSpeakerOn);
   }
 
   Future<void> _endCallPressed() async {
@@ -963,11 +1000,15 @@ VOICE CALL PERSONALITY (SAME AS TEXT CHAT):
     _micSub?.cancel();
     _recorder.stop().catchError((_) => null);
     _recorder.dispose();
+    _ringtonePlayer.stop().catchError((_) {});
+    _ringtonePlayer.release().catchError((_) {});
+    _ringtonePlayer.dispose();
     _wsSub?.cancel();
     _ws?.close().catchError((_) {});
     if (_pcmInitialized) {
       FlutterPcmSound.release();
     }
+    AudioRoutingService.clearCallAudioRoute();
     super.dispose();
   }
 

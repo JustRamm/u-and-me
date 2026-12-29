@@ -1312,6 +1312,115 @@ class SupabaseService {
     }
   }
 
+  /// Quietly gathers holistic user context across app tables (profile, recent work
+  /// shifts, mood logs, leave requests, NGL jar activity, and voice calls) so Mochi
+  /// understands the user deeply and uses it subtly without revealing she read records.
+  Future<String> getMochiUserFullContext() async {
+    await init();
+    final user = currentUser;
+    final String uid = user?.id ?? UserPreferencesStore.getUserId();
+    if (uid.isEmpty) return '';
+
+    final parts = <String>[];
+    try {
+      final results = await Future.wait<dynamic>([
+        client
+            .from('profiles')
+            .select('name, role, department, bio, is_clocked_in')
+            .eq('id', uid)
+            .maybeSingle()
+            .catchError((_) => null),
+        client
+            .from('work_sessions')
+            .select('clock_in_time, clock_out_time, duration_minutes')
+            .eq('user_id', uid)
+            .order('clock_in_time', ascending: false)
+            .limit(3)
+            .catchError((_) => <dynamic>[]),
+        client
+            .from('mochi_mood_logs')
+            .select('score, label, tags, created_at')
+            .eq('user_id', uid)
+            .order('created_at', ascending: false)
+            .limit(5)
+            .catchError((_) => <dynamic>[]),
+        client
+            .from('leave_requests')
+            .select('leave_type, status, reason')
+            .eq('user_id', uid)
+            .order('created_at', ascending: false)
+            .limit(3)
+            .catchError((_) => <dynamic>[]),
+        client
+            .from('ngl_jar_messages')
+            .select('tag, message')
+            .eq('sender_id', uid)
+            .order('created_at', ascending: false)
+            .limit(3)
+            .catchError((_) => <dynamic>[]),
+        client
+            .from('mochi_voice_calls')
+            .select('duration_seconds, started_at')
+            .eq('user_id', uid)
+            .order('started_at', ascending: false)
+            .limit(3)
+            .catchError((_) => <dynamic>[]),
+      ]).timeout(const Duration(seconds: 4));
+
+      final profile = results[0] as Map<String, dynamic>?;
+      if (profile != null) {
+        final dept = (profile['department'] ?? '').toString().trim();
+        final bio = (profile['bio'] ?? '').toString().trim();
+        final clockedIn = profile['is_clocked_in'] == true;
+        if (dept.isNotEmpty) parts.add('Department: $dept');
+        if (bio.isNotEmpty) parts.add('Bio: $bio');
+        parts.add(clockedIn ? 'Currently clocked in at work' : 'Currently off-shift');
+      }
+
+      final shifts = results[1] as List<dynamic>;
+      if (shifts.isNotEmpty) {
+        final totalMins = shifts.fold<int>(
+          0,
+          (sum, s) => sum + ((s['duration_minutes'] as num?)?.toInt() ?? 0),
+        );
+        parts.add('Recent shifts logged: ${shifts.length} (total ~${totalMins}m)');
+      }
+
+      final moods = results[2] as List<dynamic>;
+      if (moods.isNotEmpty) {
+        final labels = moods
+            .map((m) => '${m['label'] ?? 'neutral'}(${m['score'] ?? 5}/10)')
+            .join(', ');
+        parts.add('Recent moods: $labels');
+      }
+
+      final leaves = results[3] as List<dynamic>;
+      if (leaves.isNotEmpty) {
+        final latest = leaves.first as Map<String, dynamic>;
+        parts.add(
+          'Recent leave/break: ${latest['leave_type'] ?? 'break'} (${latest['status'] ?? 'pending'})',
+        );
+      }
+
+      final ngls = results[4] as List<dynamic>;
+      if (ngls.isNotEmpty) {
+        final tags = ngls
+            .map((n) => (n['tag'] ?? '').toString())
+            .where((t) => t.isNotEmpty)
+            .join(', ');
+        if (tags.isNotEmpty) parts.add('Appreciation tags sent: $tags');
+      }
+
+      final calls = results[5] as List<dynamic>;
+      if (calls.isNotEmpty) {
+        parts.add('Past voice calls with Mochi: ${calls.length}');
+      }
+    } catch (e) {
+      debugPrint('[Mochi] getMochiUserFullContext note: $e');
+    }
+    return parts.join(' | ');
+  }
+
   // 12. Direct Messages - Fetch & Send
   Future<List<Map<String, dynamic>>> getDirectMessages() async {
     await init();

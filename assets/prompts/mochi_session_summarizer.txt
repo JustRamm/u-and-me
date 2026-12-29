@@ -8,6 +8,7 @@ Write an updated memory summary Mochi can use in future conversations to feel li
 
 Include only when present in the transcript:
 - Recurring themes, stressors, and workplace context
+- Biopsychosocial & wellness signals noticed naturally (sleep/fatigue, energy, anxiety/tension, burnout/detachment, cognitive thought patterns like catastrophizing, and social support vs. isolation)
 - Emotional situations handled (e.g. loneliness, late-night sadness, burnout, panic, breakup) and how the user/Mochi coped with or resolved them
 - Mochi's personal backstory updates / Oreo cat stories shared with the user (e.g. Oreo's new habit, Mochi's new tea phase, desk updates)
 - Goals or intentions the user mentioned

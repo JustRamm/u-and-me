@@ -20,6 +20,15 @@ void main() {
 
       final engHint = MochiPromptService.instance.buildRoleKnowledgeHint('Software Engineer');
       expect(engHint, contains('Role Ontology Profile'));
+
+      final promptText = MochiPromptService.instance.buildSystemInstruction(
+        isClockedIn: false,
+        isOnBreak: false,
+        clockInTime: '',
+      );
+      expect(promptText, contains('Cyber Alien'));
+      expect(promptText, contains('Mind Empowered'));
+      expect(promptText, contains('Abiram'));
     });
 
     test('detectCognitiveDistortions identifies workplace cognitive patterns', () {

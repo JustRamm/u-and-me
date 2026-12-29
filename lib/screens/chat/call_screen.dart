@@ -10,6 +10,7 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' as webrtc;
 import '../../services/supabase_service.dart';
 import '../../services/sound_service.dart';
+import '../../services/audio_routing_service.dart';
 
 class CallScreen extends StatefulWidget {
   final Map<String, dynamic> teammate;
@@ -126,7 +127,7 @@ class _CallScreenState extends State<CallScreen>
               webrtc.AndroidAudioAttributesContentType.speech,
         ),
       );
-      await webrtc.Helper.setSpeakerphoneOn(_isSpeakerOn);
+      await AudioRoutingService.setCallAudioRoute(speakerOn: _isSpeakerOn);
     } catch (e) {
       debugPrint('[WebRTC] Android audio config error: $e');
     }
@@ -141,6 +142,7 @@ class _CallScreenState extends State<CallScreen>
       if (!micStatus.isGranted) {
         debugPrint('[WebRTC] Microphone permission not granted: $micStatus');
       }
+      await AudioRoutingService.requestBluetoothPermissionIfNeeded();
       if (widget.isVideoCall) {
         await Permission.camera.request();
       }
@@ -558,8 +560,8 @@ class _CallScreenState extends State<CallScreen>
     HapticFeedback.selectionClick();
     setState(() {
       _isSpeakerOn = !_isSpeakerOn;
-      webrtc.Helper.setSpeakerphoneOn(_isSpeakerOn);
     });
+    AudioRoutingService.setCallAudioRoute(speakerOn: _isSpeakerOn);
   }
 
   String _formatDuration(int seconds) {
@@ -571,6 +573,7 @@ class _CallScreenState extends State<CallScreen>
   @override
   void dispose() {
     SoundService.setCallActive(false);
+    AudioRoutingService.clearCallAudioRoute();
     _receiverReadyRetryTimer?.cancel();
     _ringtonePlayer.stop();
     _ringtonePlayer.release();

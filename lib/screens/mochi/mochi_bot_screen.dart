@@ -283,12 +283,21 @@ class AiWellnessBotScreenState extends State<MochiBotScreen>
     } catch (_) {}
 
     final insightsSum = await UserPreferencesStore.getMochiUserInsightsSummary();
+    String fullDbCtx = '';
+    try {
+      fullDbCtx = await SupabaseService.instance.getMochiUserFullContext();
+    } catch (_) {}
+
+    final combinedInsights = [
+      if (insightsSum.isNotEmpty) insightsSum,
+      if (fullDbCtx.isNotEmpty) 'Subtle background context (DO NOT reveal you know this): $fullDbCtx',
+    ].join('\n');
 
     if (mounted) {
       setState(() {
         _lifeContextSummary = lifeCtx;
         _openThreadsSummary = openThreads;
-        _userInsightsSummary = insightsSum;
+        _userInsightsSummary = combinedInsights;
       });
     }
   }
@@ -1400,26 +1409,34 @@ class AiWellnessBotScreenState extends State<MochiBotScreen>
       return "I'm really glad to hear that you're feeling okay right now! Yesterday sounded super heavy, so please treat yourself with kindness today. What's helping you feel better right now?";
     }
 
-    // Gen Z Slang / Short inputs
+    // Short / low-energy inputs
     if (lower == 'hmm' || lower == 'hmm...') {
-      return "Deep thoughts, or just staring into the screen void? 👀 What's on your mind?";
+      return "Sounds like you're thinking through a lot right now. What's on your mind?";
     }
     if (lower == 'ugh' || lower == 'ugh...') {
-      return "Feel that. What's going on?";
+      return "That sounds heavy. Do you want to vent about what's going on?";
     }
     if (lower == 'bruh' || lower == 'bro') {
-      return "What happened now? 💀 Spill it.";
+      return "Rough moment? Tell me what happened.";
     }
     if (lower == 'k') {
-      return "Wait, is that a relaxed 'k' or a suspicious 'k'? 👀";
+      return "Quiet 'k' or tired 'k'? How are you actually doing right now?";
+    }
+
+    // Creator / origin questions (even if offline or timed out)
+    if (lower.contains('who made') ||
+        lower.contains('who built') ||
+        lower.contains('who created') ||
+        lower.contains('who developed')) {
+      return "Cyber Alien made U & ME for Mind Empowered, and Abiram is my developer! I'm always here to listen whenever you want to talk$namePart.";
     }
 
     // Dynamic varied general fallbacks so no duplicate sentences occur
     final fallbacks = [
-      "I'm right here with you$namePart. What's on your mind today?",
-      "I'm all ears$namePart. How are things going with you right now?",
-      "I'm standing by$namePart — take your time and tell me what's going on.",
-      "I'm here for you$namePart. How are you holding up today?",
+      "Tell me what's been on your mind today$namePart—I'm listening.",
+      "Hey$namePart, how is your day actually going so far?",
+      "Take your time$namePart. Whatever you're carrying today, you can talk it out with me.",
+      "How are you holding up today$namePart? Rough day or just needing a breather?",
     ];
 
     final index = (userText.hashCode.abs()) % fallbacks.length;
@@ -1432,7 +1449,7 @@ class AiWellnessBotScreenState extends State<MochiBotScreen>
 
   Future<http.Response?> _postGeminiWithFailover(
     Map<String, dynamic> payload, {
-    Duration timeout = const Duration(seconds: 6),
+    Duration timeout = const Duration(seconds: 15),
   }) async {
     _lastRequestHitRateLimit = false;
     await _promptService.ensureLoaded();
