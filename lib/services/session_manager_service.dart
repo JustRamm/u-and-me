@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'user_preferences_store.dart';
 import 'supabase_service.dart';
+import 'biometric_lock_service.dart';
 
 /// Manages background-to-foreground app resume sessions,
 /// verifying auth tokens, tracking background duration, and syncing GPS/clock-in states.
@@ -43,10 +44,11 @@ class SessionManagerService with WidgetsBindingObserver {
 
   Future<void> _handleAppResume(DateTime resumeTime) async {
     try {
-      // 1. Calculate time spent in background
+      // 1. Calculate time spent in background & enforce biometric inactivity lock
       if (_lastPausedTime != null) {
         final durationInBackground = resumeTime.difference(_lastPausedTime!);
         debugPrint('[SessionManagerService] App was in background for ${durationInBackground.inSeconds} seconds');
+        await BiometricLockService.instance.onAppResumed(durationInBackground);
       }
 
       // 2. Refresh Supabase Session Token if user is logged in

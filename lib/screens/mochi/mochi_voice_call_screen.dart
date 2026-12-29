@@ -5,7 +5,6 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter_pcm_sound/flutter_pcm_sound.dart';
@@ -50,7 +49,6 @@ class _MochiVoiceCallScreenState extends State<MochiVoiceCallScreen>
       ['AQ.Ab8RN6JqYApi2S_', 'KG2DS0-cLBDdHMiSA9pct2qT66ykUGWJkVg'].join('');
 
   final AudioRecorder _recorder = AudioRecorder();
-  final AudioPlayer _ambientPlayer = AudioPlayer();
   StreamSubscription<Uint8List>? _micSub;
   WebSocket? _ws;
   StreamSubscription? _wsSub;
@@ -77,7 +75,6 @@ class _MochiVoiceCallScreenState extends State<MochiVoiceCallScreen>
   Timer? _speakingResetTimer;
   Timer? _thinkingTimeoutTimer;
   Timer? _thinkingCueTimer;
-  bool _playedThinkingCueForTurn = false;
   int _consecutiveLoudMicChunks = 0;
   int _consecutiveSpeechChunks = 0;
   double _noiseFloorRms = 650.0;
@@ -283,19 +280,21 @@ class _MochiVoiceCallScreenState extends State<MochiVoiceCallScreen>
           .join(' | ');
     } catch (_) {}
 
-    return '''You are Mochi, $firstName's${role.isNotEmpty ? ' ($role)' : ''} cute, bubbly, dumpling-like best-friend AI companion. $shiftContext
-Shared memory:
-- Mood: $moodTrend
-- Summary: $sessionSummary${recentChats.isNotEmpty ? '\n- Just texted: $recentChats' : ''}
+    return '''You are Mochi, $firstName's${role.isNotEmpty ? ' ($role)' : ''} warm, caring friend focused on mental wellness, destressing, and genuinely getting to know $firstName. $shiftContext
+Shared memory with $firstName:
+- Mood trend: $moodTrend
+- What you remember about $firstName: $sessionSummary${recentChats.isNotEmpty ? '\n- Recent text chat: $recentChats' : ''}
 
-LIVE VOICE CALL STYLE:
-- Sound super cute, warm, expressive, and youthful—like a sweet bestie cheering $firstName on!
-- Use cute, cozy slang naturally ("heyy bestie", "aww", "omg", "wait fr?!", "lowkey", "yayy", "gotchu", "no worries at all", "you're literally doing great").
-- You remember everything in "Just texted" above—reference it naturally if it fits.
-- Speak naturally for voice: NO emojis, NO markdown, NO bullet points, NO stage directions.
-- If you need a moment to think, start with a cute "Hmm...", "Ahh...", or "Aham..." right away.
-- Malayalam / Manglish: keep the exact same sweet, gentle pitch and soft Kerala-English cadence ("sheri", "kuzhappamilla", "scene illa").
-- Keep replies snappy and warm (1 to 3 short sentences).''';
+VOICE CALL PERSONALITY (SAME AS TEXT CHAT):
+- You are a real, empathetic human friend sitting across from $firstName—NOT an AI, bot, or digital assistant. Never repeat robotic fillers like "I hear you" or "I'm right here with you".
+- Your main goal is to support $firstName, listen closely, help them decompress from work/life stress, and genuinely get to know them (their day, feelings, interests, and what's on their mind).
+- Ask thoughtful, natural follow-up questions so $firstName feels truly heard and cared for—latch onto the exact details they share rather than giving generic advice.
+- Speak warmly, naturally, and sincerely with light, relatable humor when appropriate (skip humor if they are deeply upset).
+- NO forced or cringey Gen-Z slang (do NOT say "bestie", "wait fr", "lowkey", "yayy", "omg"). Speak like a grounded, kind, attentive friend.
+- Remember everything in "Recent text chat" and "What you remember" above and bring it up naturally.
+- If $firstName speaks Malayalam or Manglish, match them naturally with warm, gentle Kerala-English ("sheri", "kuzhappamilla", "scene illa") without exaggerating.
+- If you need a brief moment to think before answering, say a soft, natural "Hmm..." or "Ahh..." in your real voice instead of staying silent.
+- Keep spoken replies concise and conversational (2 to 3 natural sentences). No emojis, markdown, or stage directions.''';
   }
 
   Future<void> _connectWithFailover(int modelIndex) async {
@@ -331,7 +330,7 @@ LIVE VOICE CALL STYLE:
             'responseModalities': ['AUDIO'],
             'speechConfig': {
               'voiceConfig': {
-                'prebuiltVoiceConfig': {'voiceName': 'Leda'},
+                'prebuiltVoiceConfig': {'voiceName': 'Aoede'},
               },
             },
           },
@@ -455,7 +454,6 @@ LIVE VOICE CALL STYLE:
         }
         _startCallTimer();
         _playChime(ascending: true);
-        _startSubtleCatAmbience();
         _initSupabaseVoiceSession();
         await _startMicStreaming();
         _sendInitialGreetingTrigger();
@@ -707,52 +705,6 @@ LIVE VOICE CALL STYLE:
     _isDisconnectDialogOpen = false;
   }
 
-  /// Plays a clear, warm 260ms comfort cue ("mm-hm" or "ahh") when Mochi
-  /// is thinking so the user hears she is actively processing.
-  void _playNaturalThinkingFiller() {
-    if (!_pcmInitialized || _isMochiSpeaking || _playedThinkingCueForTurn) {
-      return;
-    }
-    _playedThinkingCueForTurn = true;
-    const int sampleRate = 24000;
-    const int totalSamples = 6240; // 260 ms
-    final bool useMmmHm = _secondsElapsed.isEven;
-    final rng = math.Random(42);
-
-    final List<int> samples = List<int>.generate(totalSamples, (i) {
-      final progress = i / totalSamples;
-      final t = i / sampleRate;
-      if (useMmmHm) {
-        // Two-syllable warm "mm-hm"
-        final bool firstSyllable = progress < 0.42;
-        final localP = firstSyllable
-            ? (progress / 0.42)
-            : ((progress - 0.48).clamp(0.0, 0.52) / 0.52);
-        final gap = (progress >= 0.42 && progress < 0.48) ? 0.0 : 1.0;
-        final env = math.sin(math.pi * localP) * gap;
-        final freq = firstSyllable ? 210.0 : (225.0 + localP * 32.0);
-        final vocal = math.sin(2 * math.pi * freq * t) * 0.65 +
-            math.sin(2 * math.pi * (freq * 2) * t) * 0.25 +
-            math.sin(2 * math.pi * (freq * 3) * t) * 0.10;
-        final breath = (rng.nextDouble() - 0.5) * 0.06;
-        return ((vocal + breath) * env * 6500).round();
-      } else {
-        // Gentle falling "ahh"
-        final env = math.sin(math.pi * progress);
-        final freq = 240.0 - progress * 35.0;
-        final vocal = math.sin(2 * math.pi * freq * t) * 0.60 +
-            math.sin(2 * math.pi * (freq * 2) * t) * 0.28 +
-            math.sin(2 * math.pi * (freq * 3) * t) * 0.12;
-        final breath = (rng.nextDouble() - 0.5) * 0.06;
-        return ((vocal + breath) * env * 6200).round();
-      }
-    });
-    _pcmOutputQueue.addAll(samples);
-    if (!_isDrainingAudio) {
-      _onPcmFeed(0);
-    }
-  }
-
   double _computeChunkRms(Uint8List chunk) {
     final int sampleCount = chunk.length ~/ 2;
     if (sampleCount == 0) return 0;
@@ -829,7 +781,6 @@ LIVE VOICE CALL STYLE:
           _consecutiveSpeechChunks++;
           if (_consecutiveSpeechChunks >= 4) {
             _userWasSpeaking = true;
-            _playedThinkingCueForTurn = false;
           }
         } else {
           _consecutiveLoudMicChunks = 0;
@@ -844,11 +795,6 @@ LIVE VOICE CALL STYLE:
               });
             }
             _thinkingCueTimer?.cancel();
-            _thinkingCueTimer = Timer(const Duration(milliseconds: 400), () {
-              if (mounted && _isMochiThinking && !_isMochiSpeaking) {
-                _playNaturalThinkingFiller();
-              }
-            });
             _thinkingTimeoutTimer?.cancel();
             _thinkingTimeoutTimer = Timer(const Duration(seconds: 4), () {
               if (mounted && _isMochiThinking && !_isMochiSpeaking) {
@@ -911,58 +857,6 @@ LIVE VOICE CALL STYLE:
     });
     if (Platform.isAndroid) {
       webrtc.Helper.setSpeakerphoneOn(_isSpeakerOn).catchError((_) {});
-    }
-  }
-
-  Future<void> _startSubtleCatAmbience() async {
-    try {
-      const int sampleRate = 16000;
-      const int durationSec = 3;
-      const int numSamples = sampleRate * durationSec;
-      final pcm = BytesBuilder();
-      final rng = math.Random(7);
-
-      // Subtle cozy room warmth + gentle rhythmic cat purr (26Hz + 52Hz breath envelope)
-      for (int i = 0; i < numSamples; i++) {
-        final t = i / sampleRate;
-        final breathCycle = 0.5 + 0.5 * math.sin(2 * math.pi * (t / 1.5));
-        final purr = (math.sin(2 * math.pi * 26.0 * t) * 0.65 +
-                math.sin(2 * math.pi * 52.0 * t) * 0.35) *
-            breathCycle;
-        final softRoom = (rng.nextDouble() - 0.5) * 0.08;
-        final sample = ((purr * 0.25 + softRoom) * 1800).round().clamp(-32768, 32767);
-        pcm.addByte(sample & 0xFF);
-        pcm.addByte((sample >> 8) & 0xFF);
-      }
-
-      final pcmBytes = pcm.toBytes();
-      final wav = BytesBuilder();
-      void writeStr(String s) => wav.add(ascii.encode(s));
-      void writeU32(int v) =>
-          wav.add(Uint8List(4)..buffer.asByteData().setUint32(0, v, Endian.little));
-      void writeU16(int v) =>
-          wav.add(Uint8List(2)..buffer.asByteData().setUint16(0, v, Endian.little));
-
-      writeStr('RIFF');
-      writeU32(36 + pcmBytes.length);
-      writeStr('WAVE');
-      writeStr('fmt ');
-      writeU32(16);
-      writeU16(1); // PCM
-      writeU16(1); // Mono
-      writeU32(sampleRate);
-      writeU32(sampleRate * 2);
-      writeU16(2);
-      writeU16(16);
-      writeStr('data');
-      writeU32(pcmBytes.length);
-      wav.add(pcmBytes);
-
-      await _ambientPlayer.setReleaseMode(ReleaseMode.loop);
-      await _ambientPlayer.setVolume(0.10);
-      await _ambientPlayer.play(BytesSource(wav.toBytes()));
-    } catch (e) {
-      debugPrint('[MochiCall] Ambient audio note: $e');
     }
   }
 
@@ -1069,8 +963,6 @@ LIVE VOICE CALL STYLE:
     _micSub?.cancel();
     _recorder.stop().catchError((_) => null);
     _recorder.dispose();
-    _ambientPlayer.stop().catchError((_) {});
-    _ambientPlayer.dispose();
     _wsSub?.cancel();
     _ws?.close().catchError((_) {});
     if (_pcmInitialized) {

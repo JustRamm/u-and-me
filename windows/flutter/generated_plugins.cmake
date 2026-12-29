@@ -9,6 +9,7 @@ list(APPEND FLUTTER_PLUGIN_LIST
   file_selector_windows
   flutter_webrtc
   geolocator_windows
+  local_auth_windows
   permission_handler_windows
   printing
   record_windows

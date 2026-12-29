@@ -13,6 +13,7 @@ import 'services/user_preferences_store.dart';
 import 'services/session_manager_service.dart';
 import 'services/offline_sync_service.dart';
 import 'services/sign_out_flag.dart';
+import 'services/biometric_lock_service.dart';
 import 'dart:async';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'screens/error/global_crash_screen.dart';
@@ -131,6 +132,7 @@ class _UAndMeAppState extends State<UAndMeApp> {
   @override
   void initState() {
     super.initState();
+    BiometricLockService.instance.checkAndLockOnStartup();
 
     // ── Connectivity Listener ─────────────────────────────────────────────
     _connectivitySubscription = Connectivity().onConnectivityChanged.listen(
@@ -275,6 +277,115 @@ class _UAndMeAppState extends State<UAndMeApp> {
                   ),
                 ),
               ),
+            // ── Biometric / Phone Lock Session Gate ──────────────────────
+            ValueListenableBuilder<bool>(
+              valueListenable: BiometricLockService.instance.isLocked,
+              builder: (context, isLocked, _) {
+                if (!isLocked) return const SizedBox.shrink();
+                return Positioned.fill(
+                  child: Material(
+                    color: const Color(0xFFFAF8FF),
+                    child: SafeArea(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 28),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Container(
+                              width: 84,
+                              height: 84,
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFEEE8FF),
+                                borderRadius: BorderRadius.circular(28),
+                              ),
+                              child: const Icon(
+                                Icons.fingerprint_rounded,
+                                size: 46,
+                                color: Color(0xFF6C4CE0),
+                              ),
+                            ),
+                            const SizedBox(height: 24),
+                            Text(
+                              'U & ME is Locked',
+                              style: GoogleFonts.plusJakartaSans(
+                                fontSize: 24,
+                                fontWeight: FontWeight.w800,
+                                color: AppTheme.titleDark,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            ValueListenableBuilder<String?>(
+                              valueListenable: BiometricLockService.instance.lockMessage,
+                              builder: (context, msg, _) {
+                                return Text(
+                                  msg ??
+                                      'Use your phone’s fingerprint, face, or screen lock to continue.',
+                                  textAlign: TextAlign.center,
+                                  style: GoogleFonts.beVietnamPro(
+                                    fontSize: 14,
+                                    height: 1.5,
+                                    color: AppTheme.onSurfaceVariant,
+                                  ),
+                                );
+                              },
+                            ),
+                            const SizedBox(height: 28),
+                            SizedBox(
+                              width: double.infinity,
+                              height: 52,
+                              child: ElevatedButton.icon(
+                                onPressed: () =>
+                                    BiometricLockService.instance.authenticate(),
+                                icon: const Icon(Icons.lock_open_rounded),
+                                label: Text(
+                                  'Unlock with Phone Biometric',
+                                  style: GoogleFonts.plusJakartaSans(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: AppTheme.primary,
+                                  foregroundColor: Colors.white,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(26),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            TextButton(
+                              onPressed: () async {
+                                markUserInitiatedSignOut();
+                                await UserPreferencesStore.logout();
+                                BiometricLockService.instance.unlockAfterSignOut();
+                                final nav = appNavigatorKey.currentState;
+                                if (nav != null) {
+                                  nav.pushAndRemoveUntil(
+                                    MaterialPageRoute(
+                                      builder: (_) => const AuthScreen(initialIsLogin: true),
+                                    ),
+                                    (route) => false,
+                                  );
+                                }
+                              },
+                              child: Text(
+                                'Sign Out',
+                                style: GoogleFonts.plusJakartaSans(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w700,
+                                  color: const Color(0xFFDC2626),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
           ],
         );
       },

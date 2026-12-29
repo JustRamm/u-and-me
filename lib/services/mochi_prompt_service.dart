@@ -106,6 +106,7 @@ class MochiPromptService {
 
     if (lower.contains('thinks i') ||
         lower.contains('hate me') ||
+        lower.contains('hates me') ||
         lower.contains('disappointed in me') ||
         lower.contains('must think')) {
       distortions.add('Mind Reading');

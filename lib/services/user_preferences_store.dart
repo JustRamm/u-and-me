@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'mochi_prompt_service.dart';
+import '../database/app_database.dart';
 import 'supabase_service.dart';
 
 class UserPreferencesStore {
@@ -147,6 +148,10 @@ class UserPreferencesStore {
     await prefs.remove('user_name');
     await prefs.remove('user_role');
     await prefs.remove('user_profile_data');
+
+    try {
+      await AppDatabase.instance.clearAllUserData();
+    } catch (_) {}
 
     await SupabaseService.instance.signOut();
   }

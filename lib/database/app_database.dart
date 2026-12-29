@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path_provider/path_provider.dart';
 
 part 'app_database.g.dart';
@@ -39,6 +40,9 @@ LazyDatabase _openConnection() {
 class AppDatabase extends _$AppDatabase {
   AppDatabase._() : super(_openConnection());
   static final AppDatabase instance = AppDatabase._();
+
+  @visibleForTesting
+  AppDatabase.forTesting(super.e);
 
   @override
   int get schemaVersion => 1;
@@ -85,5 +89,14 @@ class AppDatabase extends _$AppDatabase {
   Future<void> removeOfflineActionsByIds(List<String> ids) async {
     if (ids.isEmpty) return;
     await (delete(offlineSyncActionsTable)..where((t) => t.id.isIn(ids))).go();
+  }
+
+  /// Clears all user-scoped local SQLite tables on logout so a subsequent
+  /// account on the same device starts completely isolated.
+  Future<void> clearAllUserData() async {
+    await transaction(() async {
+      await delete(mochiMessagesTable).go();
+      await delete(offlineSyncActionsTable).go();
+    });
   }
 }

@@ -20,7 +20,7 @@ class SupabaseService {
   bool get isInitialized => _initialized;
 
   SupabaseClient get client => Supabase.instance.client;
-  User? get currentUser => client.auth.currentUser;
+  User? get currentUser => _initialized ? client.auth.currentUser : null;
 
   Future<void> init() async {
     if (_initialized) return;

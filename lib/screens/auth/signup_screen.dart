@@ -303,6 +303,28 @@ class _SignupScreenState extends State<SignupScreen> {
       if (_selectedRole == 'employee' && _isLeadershipRole && _generatedLeaderCode.isEmpty) {
         _generatedLeaderCode = _generateCode();
       }
+    } else if (_currentStep == 1) {
+      final email = _emailController.text.trim();
+      final password = _passwordController.text.trim();
+      final confirmPassword = _confirmPasswordController.text.trim();
+      if (email.isEmpty || password.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Please enter your email address and password.'),
+            backgroundColor: Color(0xFFDC2626),
+          ),
+        );
+        return;
+      }
+      if (password != confirmPassword) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Passwords do not match. Please re-enter them.'),
+            backgroundColor: Color(0xFFDC2626),
+          ),
+        );
+        return;
+      }
     }
     if (_currentStep < _totalSteps - 1) {
       setState(() {
@@ -318,6 +340,7 @@ class _SignupScreenState extends State<SignupScreen> {
 
     final email = _emailController.text.trim();
     final password = _passwordController.text.trim();
+    final confirmPassword = _confirmPasswordController.text.trim();
     final name = _nameController.text.trim();
     final jobTitle = _selectedRole == 'founder'
         ? 'Founder & CEO'
@@ -333,6 +356,16 @@ class _SignupScreenState extends State<SignupScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Please enter your email address and password.'),
+          backgroundColor: Color(0xFFDC2626),
+        ),
+      );
+      return;
+    }
+
+    if (password != confirmPassword) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Passwords do not match. Please check and try again.'),
           backgroundColor: Color(0xFFDC2626),
         ),
       );
