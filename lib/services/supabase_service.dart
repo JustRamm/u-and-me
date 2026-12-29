@@ -7,6 +7,8 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:http/http.dart' as http;
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:flutter_image_compress/flutter_image_compress.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'user_preferences_store.dart';
 
@@ -557,9 +559,23 @@ class SupabaseService {
               timeLimit: const Duration(seconds: 3),
             );
 
-      bestPosition = await Geolocator.getCurrentPosition(
+      final candidate = await Geolocator.getCurrentPosition(
         locationSettings: settings,
       );
+      // Filter out coarse/noisy fixes (>50m) by taking one more precise reading if needed
+      if (candidate.accuracy > 50.0) {
+        try {
+          final refined = await Geolocator.getCurrentPosition(
+            locationSettings: settings,
+          );
+          bestPosition =
+              refined.accuracy < candidate.accuracy ? refined : candidate;
+        } catch (_) {
+          bestPosition = candidate;
+        }
+      } else {
+        bestPosition = candidate;
+      }
     } catch (e) {
       debugPrint('[Location] GPS fix timeout (3s), fetching last known position: $e');
       try {
@@ -972,6 +988,18 @@ class SupabaseService {
     }
   }
 
+  // NGL Jar - Mark Message Opened
+  Future<void> markNglJarMessageOpened(String messageId) async {
+    await init();
+    try {
+      await client.from('ngl_jar_messages').update({
+        'is_opened': true,
+      }).eq('id', messageId);
+    } catch (e) {
+      debugPrint('Error marking NGL note opened: $e');
+    }
+  }
+
   // NGL Jar - Like Message
   Future<void> likeNglJarMessage(String messageId, int currentLikes) async {
     await init();
@@ -980,14 +1008,40 @@ class SupabaseService {
     }).eq('id', messageId);
   }
 
-  // 10. Weekly Hero - Fetch Nominations
+  // 10. Weekly Hero - Fetch Current Week's Anonymous Nominations for Logged-in User
   Future<List<Map<String, dynamic>>> getWeeklyHeroNominations() async {
     await init();
+    final user = currentUser;
+    if (user == null) return [];
     try {
-      final res = await client
+      final profile = await client
+          .from('profiles')
+          .select('company_id, name')
+          .eq('id', user.id)
+          .maybeSingle();
+      final companyId = profile?['company_id']?.toString() ?? '';
+      final myName = (profile?['name'] ?? UserPreferencesStore.getUserName())
+          .toString()
+          .trim();
+
+      final now = DateTime.now();
+      final weekStart = DateTime(now.year, now.month, now.day)
+          .subtract(Duration(days: now.weekday - 1))
+          .toIso8601String();
+
+      var query = client
           .from('weekly_hero_nominations')
-          .select()
-          .order('created_at', ascending: false);
+          .select('id, nominee_name, reason, badge_type, created_at')
+          .gte('created_at', weekStart);
+
+      if (companyId.isNotEmpty) {
+        query = query.eq('company_id', companyId);
+      }
+      if (myName.isNotEmpty) {
+        query = query.ilike('nominee_name', myName);
+      }
+
+      final res = await query.order('created_at', ascending: false);
       return List<Map<String, dynamic>>.from(res);
     } catch (e) {
       debugPrint('Error fetching Weekly Hero nominations: $e');
@@ -995,18 +1049,31 @@ class SupabaseService {
     }
   }
 
-  // Weekly Hero - Submit Nomination
+  // Weekly Hero - Submit Nomination (uses real company_id)
   Future<void> submitHeroNomination({
     required String nomineeName,
     required String reason,
     String badgeType = 'Coffee Hero',
   }) async {
     await init();
+    final user = currentUser;
     final nominatorName = UserPreferencesStore.getUserName();
+    String? companyId;
+    if (user != null) {
+      try {
+        final profile = await client
+            .from('profiles')
+            .select('company_id')
+            .eq('id', user.id)
+            .maybeSingle();
+        companyId = profile?['company_id']?.toString();
+      } catch (_) {}
+    }
+
     await client.from('weekly_hero_nominations').insert({
       'nominee_name': nomineeName,
       'nominator_name': nominatorName,
-      'company_id': '11111111-1111-1111-1111-111111111111',
+      'company_id': ?companyId,
       'reason': reason,
       'badge_type': badgeType,
     });
@@ -1458,19 +1525,48 @@ class SupabaseService {
     }
   }
 
+  Future<File> _compressImageIfNeeded(File file) async {
+    final lower = file.path.toLowerCase();
+    final isImage = lower.endsWith('.jpg') ||
+        lower.endsWith('.jpeg') ||
+        lower.endsWith('.png') ||
+        lower.endsWith('.webp');
+    if (!isImage) return file;
+
+    try {
+      final tempDir = await getTemporaryDirectory();
+      final targetPath =
+          '${tempDir.path}${Platform.pathSeparator}cmp_${DateTime.now().millisecondsSinceEpoch}.jpg';
+      final result = await FlutterImageCompress.compressAndGetFile(
+        file.absolute.path,
+        targetPath,
+        quality: 80,
+        minWidth: 1280,
+        minHeight: 1280,
+      );
+      if (result != null) {
+        return File(result.path);
+      }
+    } catch (e) {
+      debugPrint('Image compression note: $e');
+    }
+    return file;
+  }
+
   // 14. Upload Profile Avatar Image to Supabase 'avatars' Storage Bucket
   Future<String?> uploadAvatarImage(File imageFile) async {
     await init();
     final user = currentUser;
     if (user == null) return null;
 
-    final fileExt = imageFile.path.split('.').last;
+    final uploadFile = await _compressImageIfNeeded(imageFile);
+    final fileExt = uploadFile.path.split('.').last;
     final fileName = '${user.id}_${DateTime.now().millisecondsSinceEpoch}.$fileExt';
 
     try {
       await client.storage.from('avatars').upload(
         fileName,
-        imageFile,
+        uploadFile,
         fileOptions: const FileOptions(cacheControl: '3600', upsert: true),
       );
 
@@ -1495,13 +1591,14 @@ class SupabaseService {
     final user = currentUser;
     if (user == null) return null;
 
-    final fileExt = mediaFile.path.split('.').last;
+    final uploadFile = await _compressImageIfNeeded(mediaFile);
+    final fileExt = uploadFile.path.split('.').last;
     final fileName = 'chat_${user.id}_${DateTime.now().millisecondsSinceEpoch}.$fileExt';
 
     try {
       await client.storage.from('chat_attachments').upload(
         fileName,
-        mediaFile,
+        uploadFile,
         fileOptions: const FileOptions(cacheControl: '3600', upsert: true),
       );
 
@@ -1835,53 +1932,81 @@ class SupabaseService {
     return channel;
   }
 
-  // Chat Mute & Block Persistence (local SharedPreferences + Supabase Auth user metadata)
-  Future<bool> isChatMuted(String partnerName) async {
-    final clean = partnerName.trim();
+  String _resolvePartnerPrefKey(String partnerName, String? partnerId) {
+    final id = (partnerId ?? '').trim();
+    if (id.isNotEmpty) return id;
+    return partnerName.trim().toLowerCase();
+  }
+
+  // Chat Mute & Block Persistence (prefers UUID partnerId, falls back to name)
+  Future<bool> isChatMuted(String partnerName, {String? partnerId}) async {
+    final key = _resolvePartnerPrefKey(partnerName, partnerId);
     final prefs = await SharedPreferences.getInstance();
-    final local = prefs.getBool('mute_chat_$clean');
+    final local = prefs.getBool('mute_chat_$key') ??
+        prefs.getBool('mute_chat_${partnerName.trim()}');
     if (local != null) return local;
     final meta = currentUser?.userMetadata?['muted_chats'];
     if (meta is List) {
-      return meta.map((e) => e.toString().toLowerCase()).contains(clean.toLowerCase());
+      final list = meta.map((e) => e.toString().toLowerCase()).toList();
+      return list.contains(key.toLowerCase()) ||
+          list.contains(partnerName.trim().toLowerCase());
     }
     return false;
   }
 
-  Future<void> setChatMuted(String partnerName, bool muted) async {
-    final clean = partnerName.trim();
+  Future<void> setChatMuted(
+    String partnerName,
+    bool muted, {
+    String? partnerId,
+  }) async {
+    final key = _resolvePartnerPrefKey(partnerName, partnerId);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('mute_chat_$clean', muted);
+    await prefs.setBool('mute_chat_$key', muted);
     try {
       final raw = currentUser?.userMetadata?['muted_chats'];
       final list = raw is List ? raw.map((e) => e.toString()).toList() : <String>[];
-      list.removeWhere((e) => e.toLowerCase() == clean.toLowerCase());
-      if (muted) list.add(clean);
+      list.removeWhere(
+        (e) =>
+            e.toLowerCase() == key.toLowerCase() ||
+            e.toLowerCase() == partnerName.trim().toLowerCase(),
+      );
+      if (muted) list.add(key);
       await client.auth.updateUser(UserAttributes(data: {'muted_chats': list}));
     } catch (_) {}
   }
 
-  Future<bool> isUserBlocked(String partnerName) async {
-    final clean = partnerName.trim();
+  Future<bool> isUserBlocked(String partnerName, {String? partnerId}) async {
+    final key = _resolvePartnerPrefKey(partnerName, partnerId);
     final prefs = await SharedPreferences.getInstance();
-    final local = prefs.getBool('block_chat_$clean');
+    final local = prefs.getBool('block_chat_$key') ??
+        prefs.getBool('block_chat_${partnerName.trim()}');
     if (local != null) return local;
     final meta = currentUser?.userMetadata?['blocked_users'];
     if (meta is List) {
-      return meta.map((e) => e.toString().toLowerCase()).contains(clean.toLowerCase());
+      final list = meta.map((e) => e.toString().toLowerCase()).toList();
+      return list.contains(key.toLowerCase()) ||
+          list.contains(partnerName.trim().toLowerCase());
     }
     return false;
   }
 
-  Future<void> setUserBlocked(String partnerName, bool blocked) async {
-    final clean = partnerName.trim();
+  Future<void> setUserBlocked(
+    String partnerName,
+    bool blocked, {
+    String? partnerId,
+  }) async {
+    final key = _resolvePartnerPrefKey(partnerName, partnerId);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('block_chat_$clean', blocked);
+    await prefs.setBool('block_chat_$key', blocked);
     try {
       final raw = currentUser?.userMetadata?['blocked_users'];
       final list = raw is List ? raw.map((e) => e.toString()).toList() : <String>[];
-      list.removeWhere((e) => e.toLowerCase() == clean.toLowerCase());
-      if (blocked) list.add(clean);
+      list.removeWhere(
+        (e) =>
+            e.toLowerCase() == key.toLowerCase() ||
+            e.toLowerCase() == partnerName.trim().toLowerCase(),
+      );
+      if (blocked) list.add(key);
       await client.auth.updateUser(UserAttributes(data: {'blocked_users': list}));
     } catch (_) {}
   }

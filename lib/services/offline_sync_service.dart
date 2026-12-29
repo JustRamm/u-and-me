@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../database/app_database.dart';
 import 'supabase_service.dart';
 import 'user_preferences_store.dart';
 
@@ -41,6 +44,8 @@ class OfflineSyncService {
 
   static const String _keyQueue = 'offline_sync_queue';
   bool _isProcessing = false;
+  int _retryAttempt = 0;
+  Timer? _retryTimer;
 
   Future<void> initialize() async {
     // Listen to network changes
@@ -59,21 +64,42 @@ class OfflineSyncService {
   }
 
   Future<List<OfflineSyncAction>> getQueue() async {
+    final dbRows = await AppDatabase.instance.getOfflineQueue();
+    if (dbRows.isNotEmpty) {
+      return dbRows
+          .map((r) => OfflineSyncAction(
+                id: r.id,
+                actionType: r.actionType,
+                payload: jsonDecode(r.payloadJson) as Map<String, dynamic>,
+                timestamp: r.timestamp,
+              ))
+          .toList();
+    }
+
+    // One-time migration from legacy SharedPreferences queue
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_keyQueue);
-    if (raw == null) return [];
+    if (raw == null || raw.isEmpty) return [];
     try {
       final list = jsonDecode(raw) as List;
-      return list.map((e) => OfflineSyncAction.fromJson(e as Map<String, dynamic>)).toList();
+      final actions = list
+          .map((e) => OfflineSyncAction.fromJson(e as Map<String, dynamic>))
+          .toList();
+      for (final a in actions) {
+        await AppDatabase.instance.insertOfflineAction(
+          OfflineSyncActionsTableCompanion.insert(
+            id: a.id,
+            actionType: a.actionType,
+            payloadJson: jsonEncode(a.payload),
+            timestamp: a.timestamp,
+          ),
+        );
+      }
+      await prefs.remove(_keyQueue);
+      return actions;
     } catch (_) {
       return [];
     }
-  }
-
-  Future<void> _saveQueue(List<OfflineSyncAction> queue) async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = jsonEncode(queue.map((e) => e.toJson()).toList());
-    await prefs.setString(_keyQueue, raw);
   }
 
   Future<void> enqueueAction({
@@ -87,11 +113,16 @@ class OfflineSyncService {
       timestamp: DateTime.now().toIso8601String(),
     );
 
-    final queue = await getQueue();
-    queue.add(action);
-    await _saveQueue(queue);
+    await AppDatabase.instance.insertOfflineAction(
+      OfflineSyncActionsTableCompanion.insert(
+        id: action.id,
+        actionType: action.actionType,
+        payloadJson: jsonEncode(action.payload),
+        timestamp: action.timestamp,
+      ),
+    );
 
-    debugPrint('OfflineSyncService: Action $actionType enqueued.');
+    debugPrint('OfflineSyncService: Action $actionType enqueued in SQLite.');
 
     // Attempt to process immediately if online
     final conn = await Connectivity().checkConnectivity();
@@ -115,26 +146,46 @@ class OfflineSyncService {
 
       final completedIds = <String>[];
 
+      bool hadFailure = false;
       for (var action in queue) {
         final success = await _executeAction(action);
         if (success) {
           completedIds.add(action.id);
         } else {
-          // Break on first failure (keep remaining actions in queue order)
+          hadFailure = true;
           break;
         }
       }
 
       if (completedIds.isNotEmpty) {
-        final remaining = queue.where((a) => !completedIds.contains(a.id)).toList();
-        await _saveQueue(remaining);
-        debugPrint('OfflineSyncService: Synced ${completedIds.length} actions. ${remaining.length} remaining.');
+        await AppDatabase.instance.removeOfflineActionsByIds(completedIds);
+        final remainingCount = queue.length - completedIds.length;
+        debugPrint('OfflineSyncService: Synced ${completedIds.length} actions. $remainingCount remaining.');
+      }
+
+      if (hadFailure) {
+        _scheduleExponentialBackoffRetry();
+      } else {
+        _retryAttempt = 0;
+        _retryTimer?.cancel();
       }
     } catch (e) {
       debugPrint('OfflineSyncService: Error processing sync queue: $e');
+      _scheduleExponentialBackoffRetry();
     } finally {
       _isProcessing = false;
     }
+  }
+
+  void _scheduleExponentialBackoffRetry() {
+    _retryTimer?.cancel();
+    final baseSec = math.min(60, math.pow(2, _retryAttempt).toInt());
+    final jitterMs = math.Random().nextInt(1000);
+    _retryAttempt = (_retryAttempt + 1).clamp(0, 6);
+    _retryTimer = Timer(
+      Duration(seconds: baseSec, milliseconds: jitterMs),
+      processQueue,
+    );
   }
 
   Future<bool> _executeAction(OfflineSyncAction action) async {

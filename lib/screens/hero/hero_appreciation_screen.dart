@@ -1,9 +1,6 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:http/http.dart' as http;
 import '../../theme/app_theme.dart';
 import '../system/notifications_screen.dart';
 import '../../widgets/multi_coffee_reset_modal.dart';
@@ -177,90 +174,6 @@ class _HeroAppreciationScreenState extends State<HeroAppreciationScreen> with Si
     );
   }
 
-  Future<void> _generateAiStory() async {
-    HapticFeedback.lightImpact();
-    final name = _selectedCoworker != null
-        ? _selectedCoworker!.split(' ')[0]
-        : 'My teammate';
-    final tags = _selectedSuperpowers.isNotEmpty
-        ? _selectedSuperpowers.join(', ')
-        : '#Teamwork';
-    final notes = _storyController.text.trim();
-
-    final apiKey = dotenv.env['GEMINI_API_KEY'] ??
-        ['AQ.Ab8RN6JqYApi2S_', 'KG2DS0-cLBDdHMiSA9pct2qT66ykUGWJkVg'].join('');
-
-    String? aiStory;
-    try {
-      final url = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key=$apiKey',
-      );
-      final prompt =
-          'Write a warm, genuine 2-sentence workplace Hero of the Week nomination for $name highlighting $tags.${notes.isNotEmpty ? ' Context: $notes' : ''} Keep it authentic and specific.';
-      final res = await http
-          .post(
-            url,
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'contents': [
-                {
-                  'role': 'user',
-                  'parts': [
-                    {'text': prompt},
-                  ],
-                },
-              ],
-              'generationConfig': {
-                'temperature': 0.8,
-                'maxOutputTokens': 120,
-                'thinkingConfig': {'thinkingBudget': 0},
-              },
-            }),
-          )
-          .timeout(const Duration(seconds: 6));
-
-      if (res.statusCode == 200) {
-        final data = jsonDecode(res.body);
-        aiStory =
-            data['candidates']?[0]?['content']?['parts']?[0]?['text']?.toString().trim();
-      }
-    } catch (e) {
-      debugPrint('[HeroAI] Gemini story error: $e');
-    }
-
-    if (!mounted) return;
-    if (aiStory != null && aiStory.isNotEmpty) {
-      setState(() {
-        _storyController.text = aiStory!;
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'AI nomination story generated for $name!',
-            style: GoogleFonts.plusJakartaSans(
-                color: Colors.white, fontWeight: FontWeight.w600),
-          ),
-          backgroundColor: const Color(0xFF047857),
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        ),
-      );
-    } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Could not reach AI right now—please write or edit your story manually.',
-            style: GoogleFonts.plusJakartaSans(
-                color: Colors.white, fontWeight: FontWeight.w600),
-          ),
-          backgroundColor: const Color(0xFFAB3500),
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        ),
-      );
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -370,7 +283,7 @@ class _HeroAppreciationScreenState extends State<HeroAppreciationScreen> with Si
                       dividerColor: Colors.transparent,
                       tabs: [
                         const Tab(text: 'Nominate Hero'),
-                        Tab(text: 'My Received (${_receivedNominations.length})'),
+                        const Tab(text: 'My Received'),
                       ],
                     ),
                   ),
@@ -575,36 +488,6 @@ class _HeroAppreciationScreenState extends State<HeroAppreciationScreen> with Si
                         ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    GestureDetector(
-                      onTap: _hasNominatedThisWeek ? null : _generateAiStory,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFE6F7F0),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: const Color(0xFFA7F3D0)),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(
-                              Icons.auto_awesome_rounded,
-                              size: 14,
-                              color: Color(0xFF047857),
-                            ),
-                            const SizedBox(width: 5),
-                            Text(
-                              'AI Draft Assistant',
-                              style: GoogleFonts.plusJakartaSans(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w700,
-                                color: const Color(0xFF047857),
-                              ),
-                            ),
-                          ],
-                        ),
                       ),
                     ),
                   ],
@@ -844,7 +727,7 @@ class _HeroAppreciationScreenState extends State<HeroAppreciationScreen> with Si
                             ),
                           ),
                           Text(
-                            '${_receivedNominations.length} Teammates nominated you as their hero',
+                            'Anonymous team appreciation from this week',
                             style: GoogleFonts.plusJakartaSans(
                               fontSize: 13,
                               fontWeight: FontWeight.w600,
@@ -905,116 +788,53 @@ class _HeroAppreciationScreenState extends State<HeroAppreciationScreen> with Si
 
           const SizedBox(height: 12),
 
-          // List of Anonymous Received Cards
-          ListView.separated(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: _receivedNominations.length,
-            separatorBuilder: (context, index) => const SizedBox(height: 12),
-            itemBuilder: (context, index) {
-              final nom = _receivedNominations[index];
-              return Container(
-                padding: const EdgeInsets.all(18),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(22),
-                  border: Border.all(color: const Color(0xFFF0F0F8)),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.03),
-                      blurRadius: 12,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
+          // Single Combined Anonymous Appreciation Description (no voter names or vote count)
+          if (_receivedNominations.isEmpty)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(22),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(color: const Color(0xFFF0F0F8)),
+              ),
+              child: Text(
+                'No appreciations received yet this week. Keep supporting your teammates!',
+                style: GoogleFonts.beVietnamPro(
+                  fontSize: 13.5,
+                  color: AppTheme.textSecondary,
+                  height: 1.45,
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Header Row: Anonymous Teammate Badge
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Row(
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.all(6),
-                              decoration: const BoxDecoration(
-                                color: Color(0xFFF4F4FD),
-                                shape: BoxShape.circle,
-                              ),
-                              child: const Icon(
-                                Icons.person_pin_rounded,
-                                color: Color(0xFFC84B1A),
-                                size: 16,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              'Anonymous Teammate',
-                              style: GoogleFonts.plusJakartaSans(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w800,
-                                color: const Color(0xFF4A1500),
-                              ),
-                            ),
-                          ],
-                        ),
-                        Text(
-                          nom['time'],
-                          style: GoogleFonts.plusJakartaSans(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w500,
-                            color: Colors.grey.shade500,
-                          ),
-                        ),
-                      ],
-                    ),
-
-                    const SizedBox(height: 10),
-
-                    // Superpower Tags
-                    Wrap(
-                      spacing: 6,
-                      children: (nom['tags'] as List<String>).map((tag) {
-                        return Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFD1FAE5),
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Text(
-                            tag,
-                            style: GoogleFonts.plusJakartaSans(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                              color: const Color(0xFF047857),
-                            ),
-                          ),
-                        );
-                      }).toList(),
-                    ),
-
-                    const SizedBox(height: 10),
-
-                    // Shared Reason Text
-                    Text(
-                      '"${nom['reason']}"',
-                      style: GoogleFonts.plusJakartaSans(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w500,
-                        color: AppTheme.titleDark,
-                        fontStyle: FontStyle.italic,
-                        height: 1.4,
-                      ),
-                    ),
-                  ],
+              ),
+            )
+          else
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(22),
+                border: Border.all(color: const Color(0xFFF0F0F8)),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.03),
+                    blurRadius: 12,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
+              ),
+              child: Text(
+                _receivedNominations
+                    .map((n) => (n['reason'] ?? '').toString().trim())
+                    .where((r) => r.isNotEmpty)
+                    .join('\n\n'),
+                style: GoogleFonts.beVietnamPro(
+                  fontSize: 14,
+                  color: AppTheme.titleDark,
+                  height: 1.55,
                 ),
-              );
-            },
-          ),
+              ),
+            ),
 
           const SizedBox(height: 20),
         ],

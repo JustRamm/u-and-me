@@ -6,6 +6,16 @@ enum HapticFeedbackType { light, medium, heavy, selection }
 class SoundService {
   static final AudioPlayer _player = AudioPlayer();
   static bool _audioContextConfigured = false;
+  static bool _isCallActive = false;
+
+  static Future<void> setCallActive(bool active) async {
+    _isCallActive = active;
+    if (active) {
+      try {
+        await _player.stop();
+      } catch (_) {}
+    }
+  }
 
   static void _ensureAudioContextConfigured() {
     if (_audioContextConfigured) return;
@@ -33,6 +43,7 @@ class SoundService {
     SystemSoundType soundType,
     HapticFeedbackType hapticType,
   ) async {
+    if (_isCallActive) return;
     _ensureAudioContextConfigured();
     try {
       if (hapticType == HapticFeedbackType.heavy) {
@@ -63,6 +74,7 @@ class SoundService {
     String assetPath,
     HapticFeedbackType hapticType,
   ) async {
+    if (_isCallActive) return;
     _ensureAudioContextConfigured();
     try {
       if (hapticType == HapticFeedbackType.heavy) {

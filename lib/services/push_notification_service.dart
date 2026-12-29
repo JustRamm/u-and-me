@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' show Color;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import '../router/app_router.dart';
 import 'supabase_service.dart';
 
 class PushNotificationService {
@@ -30,7 +31,18 @@ class PushNotificationService {
       await _localNotifications.initialize(
         settings: initSettings,
         onDidReceiveNotificationResponse: (response) {
-          debugPrint('Notification clicked: ${response.payload}');
+          final payload = response.payload ?? '';
+          debugPrint('Notification clicked: $payload');
+          if (payload.startsWith('chat_')) {
+            final name = payload.substring(5).trim();
+            if (name.isNotEmpty) {
+              appRouter.push('/chat/${Uri.encodeComponent(name)}');
+            }
+          } else if (payload == 'mochi_quest') {
+            appRouter.go('/mochi');
+          } else if (payload.isNotEmpty) {
+            appRouter.push('/notifications');
+          }
         },
       );
 
@@ -43,6 +55,30 @@ class PushNotificationService {
       _initialized = true;
     } catch (e) {
       debugPrint('Local Notification Init Note: $e');
+    }
+  }
+
+  /// Registers an FCM/APNs device push token in Supabase (`device_push_tokens`)
+  /// so Edge Functions can deliver background/killed-app push notifications.
+  Future<void> registerDevicePushToken(
+    String token, {
+    String platform = 'android',
+  }) async {
+    if (token.trim().isEmpty) return;
+    await SupabaseService.instance.init();
+    final user = SupabaseService.instance.currentUser;
+    if (user == null) return;
+    try {
+      await SupabaseService.instance.client
+          .from('device_push_tokens')
+          .upsert({
+            'user_id': user.id,
+            'token': token.trim(),
+            'platform': platform,
+            'updated_at': DateTime.now().toIso8601String(),
+          }, onConflict: 'user_id,token');
+    } catch (e) {
+      debugPrint('Error registering device push token: $e');
     }
   }
 
@@ -61,9 +97,15 @@ class PushNotificationService {
       importance: Importance.max,
       priority: Priority.high,
       icon: '@mipmap/ic_launcher',
+      largeIcon: const DrawableResourceAndroidBitmap('@mipmap/ic_launcher'),
       color: const Color(0xFF171B2B),
-      subText: 'Workplace Update',
-      styleInformation: BigTextStyleInformation(body),
+      subText: 'U & ME • Workplace',
+      visibility: NotificationVisibility.public,
+      styleInformation: BigTextStyleInformation(
+        body,
+        contentTitle: title,
+        summaryText: 'Workplace Update',
+      ),
       playSound: true,
       enableVibration: true,
     );
@@ -106,9 +148,15 @@ class PushNotificationService {
       importance: Importance.high,
       priority: Priority.high,
       icon: '@mipmap/ic_launcher',
+      largeIcon: const DrawableResourceAndroidBitmap('@mipmap/ic_launcher'),
       color: const Color(0xFFFF6B35),
       subText: 'Mochi ✨',
-      styleInformation: BigTextStyleInformation(body),
+      visibility: NotificationVisibility.public,
+      styleInformation: BigTextStyleInformation(
+        body,
+        contentTitle: title,
+        summaryText: 'Mochi Companion',
+      ),
       playSound: true,
       enableVibration: true,
     );
@@ -154,6 +202,7 @@ class PushNotificationService {
       fullScreenIntent: true,
       visibility: NotificationVisibility.public,
       icon: '@mipmap/ic_launcher',
+      largeIcon: const DrawableResourceAndroidBitmap('@mipmap/ic_launcher'),
       playSound: true,
       enableVibration: true,
       timeoutAfter: 60000,

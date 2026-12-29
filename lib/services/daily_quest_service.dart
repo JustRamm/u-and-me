@@ -12,6 +12,7 @@ class DailyQuestService {
   static const String _keyIncompleteQuest = 'daily_quest_incomplete_title';
   static const String _keyNudgedDate = 'mochi_proactive_quest_nudged_date';
   static const String _keyGreetingDate = 'mochi_proactive_greeting_date';
+  static const String _keyRewardWeights = 'daily_quest_reward_weights';
 
   static String _todayKey([DateTime? dt]) {
     final now = dt ?? DateTime.now();
@@ -212,7 +213,7 @@ class DailyQuestService {
     final completedDate = prefs.getString(_keyCompletedDate);
     final lastTitle = prefs.getString(_keyLastTitle);
 
-    final quest = getQuestForDayOffset(_dayOfYear());
+    final quest = await _pickWeightedQuestForDay(_dayOfYear(), prefs);
 
     if (lastDate != null &&
         lastDate != today &&
@@ -232,11 +233,60 @@ class DailyQuestService {
     return prefs.getString(_keyCompletedDate) == _todayKey();
   }
 
+  Future<Map<String, String>> _pickWeightedQuestForDay(
+    int dayOffset,
+    SharedPreferences prefs,
+  ) async {
+    final weightsRaw = prefs.getStringList(_keyRewardWeights) ?? const [];
+    if (weightsRaw.isEmpty) {
+      return getQuestForDayOffset(dayOffset);
+    }
+    final Map<String, int> counts = {};
+    for (final entry in weightsRaw) {
+      final parts = entry.split(':');
+      if (parts.length == 2) {
+        counts[parts[0]] = int.tryParse(parts[1]) ?? 0;
+      }
+    }
+    // Score 3 candidate quests around today's offset and pick the one matching user's preferred reward category
+    Map<String, String> best = getQuestForDayOffset(dayOffset);
+    int bestScore = counts[best['reward']] ?? 0;
+    for (final delta in [1, 7]) {
+      final cand = getQuestForDayOffset(dayOffset + delta);
+      final score = counts[cand['reward']] ?? 0;
+      if (score > bestScore) {
+        best = cand;
+        bestScore = score;
+      }
+    }
+    return best;
+  }
+
   Future<void> completeTodayQuest() async {
     final prefs = await SharedPreferences.getInstance();
     final today = _todayKey();
     await prefs.setString(_keyCompletedDate, today);
     await prefs.remove(_keyIncompleteQuest);
+
+    final currentTitle = prefs.getString(_keyLastTitle) ?? '';
+    final matched = _baseQuests.firstWhere(
+      (q) => currentTitle.startsWith(q['title'] ?? ''),
+      orElse: () => _baseQuests.first,
+    );
+    final reward = matched['reward'] ?? '+5% Wellness';
+    final weightsRaw = prefs.getStringList(_keyRewardWeights) ?? [];
+    final Map<String, int> counts = {};
+    for (final entry in weightsRaw) {
+      final parts = entry.split(':');
+      if (parts.length == 2) {
+        counts[parts[0]] = int.tryParse(parts[1]) ?? 0;
+      }
+    }
+    counts[reward] = (counts[reward] ?? 0) + 1;
+    await prefs.setStringList(
+      _keyRewardWeights,
+      counts.entries.map((e) => '${e.key}:${e.value}').toList(),
+    );
   }
 
   /// Returns an incomplete quest title if Mochi hasn't nudged the user today:

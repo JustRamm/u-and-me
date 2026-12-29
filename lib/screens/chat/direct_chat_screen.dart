@@ -17,6 +17,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
+import 'package:cached_network_image/cached_network_image.dart';
 import '../../utils/sentence_capitalization_formatter.dart';
 
 class DirectChatScreen extends StatefulWidget {
@@ -59,9 +60,14 @@ class _DirectChatScreenState extends State<DirectChatScreen>
 
   Future<void> _toggleMute() async {
     final name = (widget.teammate['name'] ?? 'Teammate').toString();
+    final partnerId = widget.teammate['id']?.toString();
     final newMuted = !_isMuted;
     setState(() => _isMuted = newMuted);
-    await SupabaseService.instance.setChatMuted(name, newMuted);
+    await SupabaseService.instance.setChatMuted(
+      name,
+      newMuted,
+      partnerId: partnerId,
+    );
     if (!mounted) return;
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
     ScaffoldMessenger.of(context).showSnackBar(
@@ -130,6 +136,7 @@ class _DirectChatScreenState extends State<DirectChatScreen>
               await SupabaseService.instance.setUserBlocked(
                 name.toString(),
                 newBlocked,
+                partnerId: widget.teammate['id']?.toString(),
               );
               if (!mounted) return;
               ScaffoldMessenger.of(context).hideCurrentSnackBar();
@@ -233,8 +240,15 @@ class _DirectChatScreenState extends State<DirectChatScreen>
 
   Future<void> _loadChatPreferences() async {
     final name = (widget.teammate['name'] ?? 'Teammate').toString();
-    final muted = await SupabaseService.instance.isChatMuted(name);
-    final blocked = await SupabaseService.instance.isUserBlocked(name);
+    final partnerId = widget.teammate['id']?.toString();
+    final muted = await SupabaseService.instance.isChatMuted(
+      name,
+      partnerId: partnerId,
+    );
+    final blocked = await SupabaseService.instance.isUserBlocked(
+      name,
+      partnerId: partnerId,
+    );
     if (mounted) {
       setState(() {
         _isMuted = muted;
@@ -372,8 +386,15 @@ class _DirectChatScreenState extends State<DirectChatScreen>
     final cleanName = name.toLowerCase();
     try {
       final teammates = await SupabaseService.instance.getCompanyTeammates();
+      final partnerId = widget.teammate['id']?.toString().trim();
       final partnerProfile = teammates.firstWhere(
-        (t) => (t['name'] as String? ?? '').trim().toLowerCase() == cleanName,
+        (t) {
+          if (partnerId != null && partnerId.isNotEmpty) {
+            if (t['id']?.toString().trim() == partnerId) return true;
+          }
+          return (t['name'] as String? ?? '').trim().toLowerCase() ==
+              cleanName;
+        },
         orElse: () => {},
       );
       if (partnerProfile.isNotEmpty && mounted) {
@@ -389,7 +410,16 @@ class _DirectChatScreenState extends State<DirectChatScreen>
 
     final dbMessages = await SupabaseService.instance.getDirectMessages();
     if (dbMessages.isNotEmpty) {
+      final partnerId = widget.teammate['id']?.toString().trim();
       final filtered = dbMessages.where((m) {
+        final senderId = m['sender_id']?.toString().trim();
+        final receiverId = m['receiver_id']?.toString().trim();
+        if (partnerId != null &&
+            partnerId.isNotEmpty &&
+            ((senderId != null && senderId.isNotEmpty) ||
+                (receiverId != null && receiverId.isNotEmpty))) {
+          return senderId == partnerId || receiverId == partnerId;
+        }
         final sender = (m['sender_name'] as String? ?? '').trim().toLowerCase();
         final receiver = (m['receiver_name'] as String? ?? '')
             .trim()
@@ -1020,6 +1050,133 @@ class _DirectChatScreenState extends State<DirectChatScreen>
     );
   }
 
+  Future<void> _startDirectCall({
+    required bool isVideo,
+    required String avatar,
+  }) async {
+    if (_isBlocked) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Unblock ${widget.teammate['name'] ?? 'this user'} to start a call.',
+          ),
+          backgroundColor: const Color(0xFFDC2626),
+        ),
+      );
+      return;
+    }
+
+    final receiverId = widget.teammate['id']?.toString() ?? '';
+    final partnerName = widget.teammate['name']?.toString() ?? 'Teammate';
+    final callType = isVideo ? 'video' : 'voice';
+    final iconPrefix = isVideo ? '📹' : '📞';
+
+    try {
+      final callRes = await SupabaseService.instance.createCallInvite(
+        receiverId: receiverId,
+        isVideo: isVideo,
+        receiverName: partnerName,
+      );
+      if (!mounted) return;
+
+      final startText = '$iconPrefix Started a $callType call';
+      setState(() {
+        _messages.add({
+          'text': startText,
+          'isUser': true,
+          'time': 'Now',
+          'status': 'sent',
+        });
+      });
+      _scrollToBottom(animate: true, delayMs: 50);
+      SupabaseService.instance
+          .sendDirectMessage(receiverName: partnerName, message: startText)
+          .catchError((_) {});
+
+      final int? durationSec = await Navigator.push<int>(
+        context,
+        MaterialPageRoute(
+          builder: (context) => CallScreen(
+            teammate: {...widget.teammate, 'avatar': avatar},
+            isVideoCall: isVideo,
+            callInviteData: callRes,
+          ),
+        ),
+      );
+
+      if (!mounted) return;
+      final int secs = durationSec ?? 0;
+      final String formatted = secs >= 60
+          ? '${secs ~/ 60}m ${secs % 60}s'
+          : '${secs}s';
+      final endText = secs > 0
+          ? '$iconPrefix ${isVideo ? 'Video' : 'Voice'} call ended • Duration: $formatted'
+          : '$iconPrefix ${isVideo ? 'Video' : 'Voice'} call ended';
+
+      setState(() {
+        _messages.add({
+          'text': endText,
+          'isUser': true,
+          'time': 'Now',
+          'status': 'sent',
+        });
+      });
+      _scrollToBottom(animate: true, delayMs: 50);
+      SupabaseService.instance
+          .sendDirectMessage(receiverName: partnerName, message: endText)
+          .catchError((_) {});
+    } catch (e, stack) {
+      final String errorDetails = '$e\n\nStacktrace:\n$stack';
+      debugPrint(
+        '[DirectChatScreen] Error starting $callType call: $errorDetails',
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Row(
+              children: [
+                const Icon(
+                  Icons.error_outline_rounded,
+                  color: Colors.white,
+                  size: 18,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Failed to initiate $callType call',
+                    style: GoogleFonts.plusJakartaSans(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.white,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+            backgroundColor: const Color(0xFFDC2626),
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 7),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+            action: SnackBarAction(
+              label: 'View More',
+              textColor: const Color(0xFFFFD8CC),
+              onPressed: () => _showErrorDiagnosticsModal(
+                context,
+                e.toString(),
+                errorDetails,
+                title: '${isVideo ? 'Video' : 'Voice'} Call Error',
+              ),
+            ),
+          ),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final name = widget.teammate['name'] ?? 'David Kim';
@@ -1157,79 +1314,7 @@ class _DirectChatScreenState extends State<DirectChatScreen>
         actions: [
           IconButton(
             tooltip: 'Audio Call',
-            onPressed: () async {
-              final receiverId = widget.teammate['id']?.toString() ?? '';
-              final partnerName =
-                  widget.teammate['name']?.toString() ?? 'Teammate';
-              Map<String, dynamic>? callRes;
-              try {
-                callRes = await SupabaseService.instance.createCallInvite(
-                  receiverId: receiverId,
-                  isVideo: false,
-                  receiverName: partnerName,
-                );
-                if (!context.mounted) return;
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (context) => CallScreen(
-                      teammate: {...widget.teammate, 'avatar': avatar},
-                      isVideoCall: false,
-                      callInviteData: callRes,
-                    ),
-                  ),
-                );
-              } catch (e, stack) {
-                final String errorDetails = '$e\n\nStacktrace:\n$stack';
-                debugPrint(
-                  '[DirectChatScreen] Error starting voice call: $errorDetails',
-                );
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).hideCurrentSnackBar();
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Row(
-                        children: [
-                          const Icon(
-                            Icons.error_outline_rounded,
-                            color: Colors.white,
-                            size: 18,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'Failed to initiate voice call',
-                              style: GoogleFonts.plusJakartaSans(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                color: Colors.white,
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ],
-                      ),
-                      backgroundColor: const Color(0xFFDC2626),
-                      behavior: SnackBarBehavior.floating,
-                      duration: const Duration(seconds: 7),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      action: SnackBarAction(
-                        label: 'View More',
-                        textColor: const Color(0xFFFFD8CC),
-                        onPressed: () => _showErrorDiagnosticsModal(
-                          context,
-                          e.toString(),
-                          errorDetails,
-                          title: 'Voice Call Error',
-                        ),
-                      ),
-                    ),
-                  );
-                }
-              }
-            },
+            onPressed: () => _startDirectCall(isVideo: false, avatar: avatar),
             icon: Container(
               padding: const EdgeInsets.all(8),
               decoration: const BoxDecoration(
@@ -1245,79 +1330,7 @@ class _DirectChatScreenState extends State<DirectChatScreen>
           ),
           IconButton(
             tooltip: 'Video Call',
-            onPressed: () async {
-              final receiverId = widget.teammate['id']?.toString() ?? '';
-              final partnerName =
-                  widget.teammate['name']?.toString() ?? 'Teammate';
-              Map<String, dynamic>? callRes;
-              try {
-                callRes = await SupabaseService.instance.createCallInvite(
-                  receiverId: receiverId,
-                  isVideo: true,
-                  receiverName: partnerName,
-                );
-                if (!context.mounted) return;
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (context) => CallScreen(
-                      teammate: {...widget.teammate, 'avatar': avatar},
-                      isVideoCall: true,
-                      callInviteData: callRes,
-                    ),
-                  ),
-                );
-              } catch (e, stack) {
-                final String errorDetails = '$e\n\nStacktrace:\n$stack';
-                debugPrint(
-                  '[DirectChatScreen] Error starting video call: $errorDetails',
-                );
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).hideCurrentSnackBar();
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Row(
-                        children: [
-                          const Icon(
-                            Icons.error_outline_rounded,
-                            color: Colors.white,
-                            size: 18,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'Failed to initiate video call',
-                              style: GoogleFonts.plusJakartaSans(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                color: Colors.white,
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ],
-                      ),
-                      backgroundColor: const Color(0xFFDC2626),
-                      behavior: SnackBarBehavior.floating,
-                      duration: const Duration(seconds: 7),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      action: SnackBarAction(
-                        label: 'View More',
-                        textColor: const Color(0xFFFFD8CC),
-                        onPressed: () => _showErrorDiagnosticsModal(
-                          context,
-                          e.toString(),
-                          errorDetails,
-                          title: 'Video Call Error',
-                        ),
-                      ),
-                    ),
-                  );
-                }
-              }
-            },
+            onPressed: () => _startDirectCall(isVideo: true, avatar: avatar),
             icon: Container(
               padding: const EdgeInsets.all(8),
               decoration: const BoxDecoration(
@@ -2150,27 +2163,24 @@ class _DirectChatScreenState extends State<DirectChatScreen>
 
     Widget imageWidget;
     if (url.startsWith('http')) {
-      imageWidget = Image.network(
-        url,
+      imageWidget = CachedNetworkImage(
+        imageUrl: url,
         fit: BoxFit.cover,
-        loadingBuilder: (context, child, loadingProgress) {
-          if (loadingProgress == null) return child;
-          return Container(
-            height: 180,
-            color: const Color(0xFFF3F2FF),
-            child: const Center(
-              child: SizedBox(
-                width: 24,
-                height: 24,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: Color(0xFFFF6B35),
-                ),
+        placeholder: (context, url) => Container(
+          height: 180,
+          color: const Color(0xFFF3F2FF),
+          child: const Center(
+            child: SizedBox(
+              width: 24,
+              height: 24,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: Color(0xFFFF6B35),
               ),
             ),
-          );
-        },
-        errorBuilder: (context, error, stackTrace) {
+          ),
+        ),
+        errorWidget: (context, url, error) {
           if (localPath.isNotEmpty && File(localPath).existsSync()) {
             return Image.file(File(localPath), fit: BoxFit.cover);
           }

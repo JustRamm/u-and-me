@@ -51,6 +51,84 @@ class MochiMemoryService {
 
     await UserPreferencesStore.setMochiSessionSummary(summary.trim());
     await UserPreferencesStore.setInt(_lastSummaryCountKey, messages.length);
+    await saveSemanticMemory(summary.trim());
+  }
+
+  Future<List<double>?> _generateEmbedding(String text) async {
+    if (text.trim().isEmpty) return null;
+    try {
+      final url = Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models/text-embedding-004:embedContent?key=$_geminiApiKey',
+      );
+      final res = await http
+          .post(
+            url,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'model': 'models/text-embedding-004',
+              'content': {
+                'parts': [
+                  {'text': text},
+                ],
+              },
+            }),
+          )
+          .timeout(const Duration(seconds: 5));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        final values = data['embedding']?['values'] as List?;
+        if (values != null) {
+          return values.map((v) => (v as num).toDouble()).toList();
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// Stores a summary embedding in Supabase pgvector (`mochi_memory_embeddings`).
+  Future<void> saveSemanticMemory(String content) async {
+    final user = SupabaseService.instance.currentUser;
+    if (user == null || content.trim().isEmpty) return;
+    final embedding = await _generateEmbedding(content);
+    if (embedding == null) return;
+    try {
+      await SupabaseService.instance.client
+          .from('mochi_memory_embeddings')
+          .insert({
+            'user_id': user.id,
+            'content': content.trim(),
+            'embedding': embedding,
+            'created_at': DateTime.now().toIso8601String(),
+          });
+    } catch (_) {}
+  }
+
+  /// Recalls semantically relevant past memories via Supabase pgvector RPC.
+  Future<List<String>> recallSemanticMemories(
+    String query, {
+    int matchCount = 3,
+  }) async {
+    final user = SupabaseService.instance.currentUser;
+    if (user == null || query.trim().isEmpty) return [];
+    final embedding = await _generateEmbedding(query);
+    if (embedding == null) return [];
+    try {
+      final res = await SupabaseService.instance.client.rpc(
+        'match_mochi_memories',
+        params: {
+          'query_embedding': embedding,
+          'match_count': matchCount,
+          'p_user_id': user.id,
+        },
+      );
+      if (res is List) {
+        return res
+            .map((e) => e['content']?.toString() ?? '')
+            .where((s) => s.isNotEmpty)
+            .toList();
+      }
+    } catch (_) {}
+    return [];
   }
 
   /// Analyzes the conversation transcript and updates user character traits,

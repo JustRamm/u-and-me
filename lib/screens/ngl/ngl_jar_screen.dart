@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../theme/app_theme.dart';
 import 'compose_ngl_screen.dart';
 import 'ngl_detail_screen.dart';
@@ -32,24 +33,37 @@ class _NglJarScreenState extends State<NglJarScreen> {
     _loadSupabaseNotes();
   }
 
+  static String _todayKey() {
+    final now = DateTime.now();
+    return '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+  }
+
   Future<void> _loadSupabaseNotes() async {
+    final prefs = await SharedPreferences.getInstance();
+    final unsealedToday =
+        prefs.getString('ngl_today_unsealed_date') == _todayKey();
     final notes = await SupabaseService.instance.getNglJarMessages();
     if (mounted) {
       setState(() {
+        _todayNoteUnsealed = unsealedToday;
         _myOpenedNotes.clear();
+        int unopened = 0;
         for (var note in notes) {
+          final isOpened = note['is_opened'] == true;
+          if (!isOpened) unopened++;
           _myOpenedNotes.add({
             'id': note['id'] ?? 'note_${_myOpenedNotes.length}',
             'sender': note['is_anonymous'] == true ? 'Anonymous Teammate' : 'Teammate',
             'category': (note['tag'] ?? 'Appreciation').toString().toUpperCase(),
             'message': note['message'] ?? '',
+            'is_opened': isOpened,
             'date': note['created_at'] != null ? note['created_at'].toString().split('T').first : 'Today',
             'bgColor': const Color(0xFFFFF0EB),
             'categoryColor': const Color(0xFFC84B1A),
             'categoryBg': const Color(0xFFFFE6DD),
           });
         }
-        _unopenedNotesCount = _myOpenedNotes.length;
+        _unopenedNotesCount = unopened;
       });
     }
   }
@@ -80,7 +94,14 @@ class _NglJarScreenState extends State<NglJarScreen> {
       barrierDismissible: true,
       builder: (context) => _RolledPaperUnsealDialog(
         note: targetNote,
-        onUnsealed: () {
+        onUnsealed: () async {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString('ngl_today_unsealed_date', _todayKey());
+          final noteId = targetNote['id']?.toString() ?? '';
+          if (noteId.isNotEmpty && !noteId.startsWith('note_')) {
+            SupabaseService.instance.markNglJarMessageOpened(noteId);
+          }
+          if (!mounted) return;
           setState(() {
             _todayNoteUnsealed = true;
             if (_unopenedNotesCount > 0) {

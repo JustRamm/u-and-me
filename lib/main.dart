@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:sentry_flutter/sentry_flutter.dart';
 import 'package:camera/camera.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'services/mochi_prompt_service.dart';
@@ -17,13 +19,11 @@ import 'screens/error/global_crash_screen.dart';
 import 'screens/error/no_connectivity_screen.dart';
 import 'screens/auth/auth_screen.dart';
 import 'theme/app_theme.dart';
-import 'screens/auth/onboarding_wrapper_screen.dart';
+import 'router/app_router.dart';
 
 List<CameraDescription> availableDeviceCameras = [];
 
-/// Global navigator key — allows navigation from outside the widget tree
-/// (used by the Supabase auth-state listener in Scenarios 7 & 9).
-final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
+/// Global navigator key — now shared with GoRouter in router/app_router.dart.
 
 // Scenario 6: markUserInitiatedSignOut() and userInitiatedSignOut flag
 // are now located in services/sign_out_flag.dart.
@@ -58,7 +58,7 @@ Future<void> _initializeApp() async {
   OfflineSyncService.instance.initialize();
 }
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   // Kick off initialization asynchronously in background
@@ -78,6 +78,7 @@ void main() {
     if (msg.contains('ViewInsets') || msg.contains('isNonNegative')) {
       return;
     }
+    Sentry.captureException(details.exception, stackTrace: details.stack);
     FlutterError.presentError(details);
   };
 
@@ -86,6 +87,7 @@ void main() {
     if (msg.contains('ViewInsets') || msg.contains('isNonNegative')) {
       return true; // Suppress web engine window resize calculation assertion
     }
+    Sentry.captureException(error, stackTrace: stack);
     return false;
   };
 
@@ -94,8 +96,24 @@ void main() {
     return GlobalCrashScreen(errorDetails: details);
   };
 
-  // Mount Flutter app UI immediately on frame 1 to eliminate native boot screen delay
-  runApp(const UAndMeApp());
+  String sentryDsn = '';
+  try {
+    await dotenv.load(fileName: '.env');
+    sentryDsn = dotenv.env['SENTRY_DSN']?.trim() ?? '';
+  } catch (_) {}
+
+  if (sentryDsn.isNotEmpty) {
+    await SentryFlutter.init(
+      (options) {
+        options.dsn = sentryDsn;
+        options.tracesSampleRate = 0.2;
+      },
+      appRunner: () => runApp(const ProviderScope(child: UAndMeApp())),
+    );
+  } else {
+    // Mount Flutter app UI immediately when SENTRY_DSN is not configured yet
+    runApp(const ProviderScope(child: UAndMeApp()));
+  }
 }
 
 class UAndMeApp extends StatefulWidget {
@@ -180,12 +198,11 @@ class _UAndMeAppState extends State<UAndMeApp> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
+    return MaterialApp.router(
       title: 'U & ME',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.theme,
-      navigatorKey: appNavigatorKey, // Enables navigation from auth listener
-      home: const OnboardingWrapperScreen(),
+      routerConfig: appRouter,
       builder: (context, child) {
         return Stack(
           children: [

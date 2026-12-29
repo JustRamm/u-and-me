@@ -26,8 +26,15 @@ class _ChatSettingsScreenState extends State<ChatSettingsScreen> {
   Future<void> _loadSettings() async {
     try {
       final partnerName = (widget.teammate['name'] ?? 'Teammate').toString();
-      final muted = await SupabaseService.instance.isChatMuted(partnerName);
-      final blocked = await SupabaseService.instance.isUserBlocked(partnerName);
+      final partnerId = widget.teammate['id']?.toString();
+      final muted = await SupabaseService.instance.isChatMuted(
+        partnerName,
+        partnerId: partnerId,
+      );
+      final blocked = await SupabaseService.instance.isUserBlocked(
+        partnerName,
+        partnerId: partnerId,
+      );
       if (!mounted) return;
       setState(() {
         _isMuted = muted;
@@ -42,7 +49,12 @@ class _ChatSettingsScreenState extends State<ChatSettingsScreen> {
 
   Future<void> _toggleMute(bool value) async {
     final partnerName = (widget.teammate['name'] ?? 'Teammate').toString();
-    await SupabaseService.instance.setChatMuted(partnerName, value);
+    final partnerId = widget.teammate['id']?.toString();
+    await SupabaseService.instance.setChatMuted(
+      partnerName,
+      value,
+      partnerId: partnerId,
+    );
     if (!mounted) return;
     setState(() {
       _isMuted = value;
@@ -58,8 +70,13 @@ class _ChatSettingsScreenState extends State<ChatSettingsScreen> {
 
   Future<void> _toggleBlock() async {
     final partnerName = (widget.teammate['name'] ?? 'Teammate').toString();
+    final partnerId = widget.teammate['id']?.toString();
     final newValue = !_isBlocked;
-    await SupabaseService.instance.setUserBlocked(partnerName, newValue);
+    await SupabaseService.instance.setUserBlocked(
+      partnerName,
+      newValue,
+      partnerId: partnerId,
+    );
     if (!mounted) return;
     setState(() {
       _isBlocked = newValue;

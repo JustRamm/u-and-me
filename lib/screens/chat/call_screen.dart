@@ -6,8 +6,10 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' as webrtc;
 import '../../services/supabase_service.dart';
+import '../../services/sound_service.dart';
 
 class CallScreen extends StatefulWidget {
   final Map<String, dynamic> teammate;
@@ -62,6 +64,7 @@ class _CallScreenState extends State<CallScreen>
   @override
   void initState() {
     super.initState();
+    SoundService.setCallActive(true);
     _isVideoEnabled = widget.isVideoCall;
     _partnerAvatar = (widget.teammate['avatar'] as String? ?? widget.teammate['avatar_url'] as String? ?? '').trim();
     if (_partnerAvatar.isEmpty) {
@@ -181,8 +184,23 @@ class _CallScreenState extends State<CallScreen>
         }
       }
 
+      final customTurnUrl = dotenv.env['TURN_URL']?.trim() ?? '';
+      final customTurnUser = dotenv.env['TURN_USERNAME']?.trim() ?? '';
+      final customTurnCred = dotenv.env['TURN_CREDENTIAL']?.trim() ?? '';
+      if (customTurnUrl.isEmpty) {
+        debugPrint(
+          '⚠️ WebRTC: TURN_URL is not configured in .env. Falling back to public openrelay.metered.ca (may drop on strict 4G/5G NATs).',
+        );
+      }
+
       final configuration = <String, dynamic>{
         'iceServers': [
+          if (customTurnUrl.isNotEmpty)
+            {
+              'urls': customTurnUrl,
+              if (customTurnUser.isNotEmpty) 'username': customTurnUser,
+              if (customTurnCred.isNotEmpty) 'credential': customTurnCred,
+            },
           {'urls': 'stun:stun.l.google.com:19302'},
           {'urls': 'stun:stun1.l.google.com:19302'},
           {'urls': 'stun:stun2.l.google.com:19302'},
@@ -462,7 +480,7 @@ class _CallScreenState extends State<CallScreen>
             _isDeclined = true;
           });
           Future.delayed(const Duration(seconds: 2), () {
-            if (mounted) Navigator.pop(context);
+            if (mounted) Navigator.pop(context, _secondsElapsed);
           });
         }
       },
@@ -499,7 +517,7 @@ class _CallScreenState extends State<CallScreen>
       );
     }
     if (mounted) {
-      Navigator.pop(context);
+      Navigator.pop(context, _secondsElapsed);
     }
   }
 
@@ -552,6 +570,7 @@ class _CallScreenState extends State<CallScreen>
 
   @override
   void dispose() {
+    SoundService.setCallActive(false);
     _receiverReadyRetryTimer?.cancel();
     _ringtonePlayer.stop();
     _ringtonePlayer.release();

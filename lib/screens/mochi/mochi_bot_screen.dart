@@ -9,6 +9,8 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:drift/drift.dart' show Value;
+import '../../database/app_database.dart';
 import '../../services/user_preferences_store.dart';
 import '../../services/mochi_prompt_service.dart';
 import '../../services/mochi_memory_service.dart';
@@ -316,6 +318,28 @@ class AiWellnessBotScreenState extends State<MochiBotScreen>
   }
 
   Future<void> _loadSavedMessages() async {
+    final dbRows = await AppDatabase.instance.getAllMochiMessages();
+    if (dbRows.isNotEmpty && mounted) {
+      setState(() {
+        _messages.clear();
+        for (final row in dbRows) {
+          _messages.add(
+            _ChatMessage(
+              text: row.message,
+              isUser: row.isUser,
+              time: row.timeLabel,
+              actionType: row.actionType,
+              isNew: false,
+            ),
+          );
+        }
+      });
+      _scrollToBottom();
+      await _checkAndSendProactiveMochiMessage();
+      return;
+    }
+
+    // One-time migration from legacy SharedPreferences mochi_chat_history
     final prefs = await SharedPreferences.getInstance();
     final String? savedJson = prefs.getString('mochi_chat_history');
 
@@ -329,6 +353,8 @@ class AiWellnessBotScreenState extends State<MochiBotScreen>
               _messages.add(_ChatMessage.fromJson(item));
             }
           });
+          await _saveMessages();
+          await prefs.remove('mochi_chat_history');
           _scrollToBottom();
           await _checkAndSendProactiveMochiMessage();
           return;
@@ -383,11 +409,18 @@ class AiWellnessBotScreenState extends State<MochiBotScreen>
   }
 
   Future<void> _saveMessages() async {
-    final prefs = await SharedPreferences.getInstance();
-    final List<Map<String, dynamic>> jsonList = _messages
-        .map((m) => m.toJson())
+    final entries = _messages
+        .map(
+          (m) => MochiMessagesTableCompanion.insert(
+            sessionId: Value(_currentSessionId),
+            message: m.text,
+            isUser: m.isUser,
+            actionType: Value(m.actionType),
+            timeLabel: Value(m.time),
+          ),
+        )
         .toList();
-    await prefs.setString('mochi_chat_history', jsonEncode(jsonList));
+    await AppDatabase.instance.replaceMochiMessages(entries);
   }
 
   String _formatCurrentTime() {
@@ -595,16 +628,25 @@ class AiWellnessBotScreenState extends State<MochiBotScreen>
     if (isSimple) {
       intentAnalysis = MochiIntentAnalysis.fallback(text);
     } else {
+      intentAnalysis = MochiIntentAnalysis.fallback(text);
       try {
         final results = await Future.wait([
-          _analyzeIntentWithGemini(text),
           _getNglNotesCached(),
           _getWeeklyHeroCached(),
+          MochiMemoryService.instance
+              .recallSemanticMemories(text)
+              .timeout(const Duration(seconds: 2), onTimeout: () => <String>[]),
         ]);
 
-        intentAnalysis = results[0] as MochiIntentAnalysis;
-        nglNotes = results[1] as List<Map<String, dynamic>>;
-        final allHero = results[2] as List<Map<String, dynamic>>;
+        nglNotes = results[0] as List<Map<String, dynamic>>;
+        final allHero = results[1] as List<Map<String, dynamic>>;
+        final recalledMemories = results[2] as List<String>;
+        if (recalledMemories.isNotEmpty) {
+          _lifeContextSummary = [
+            if (_lifeContextSummary.isNotEmpty) _lifeContextSummary,
+            'Recalled past context: ${recalledMemories.join(" | ")}',
+          ].join('\n');
+        }
         final myName = UserPreferencesStore.getUserName();
         myHeroNoms = allHero.where((n) => n['nominee_name'] == myName).toList();
       } catch (e) {
@@ -1449,98 +1491,6 @@ class AiWellnessBotScreenState extends State<MochiBotScreen>
     return null;
   }
 
-  Future<MochiIntentAnalysis> _analyzeIntentWithGemini(
-    String userPrompt,
-  ) async {
-    final lowerPrompt = userPrompt.trim().toLowerCase();
-    if (_isGoodbyeText(userPrompt)) {
-      return const MochiIntentAnalysis(
-        isOffTopic: false,
-        primaryIntent: 'farewell',
-        isGoodbye: true,
-        reasoning: 'Fast local goodbye match',
-      );
-    }
-    if (lowerPrompt.contains('breathing') || lowerPrompt.contains('box breathing')) {
-      return const MochiIntentAnalysis(
-        isOffTopic: false,
-        primaryIntent: 'breathing_needed',
-        actionTrigger: 'breathing',
-        reasoning: 'Fast local breathing match',
-      );
-    }
-    if (lowerPrompt.contains('stretch') || lowerPrompt.contains('stretches')) {
-      return const MochiIntentAnalysis(
-        isOffTopic: false,
-        primaryIntent: 'desk_stretches',
-        actionTrigger: 'stretches',
-        reasoning: 'Fast local stretch match',
-      );
-    }
-    if (lowerPrompt.contains('reframe') || lowerPrompt.contains('examine evidence')) {
-      return const MochiIntentAnalysis(
-        isOffTopic: false,
-        primaryIntent: 'cbt_reframe',
-        actionTrigger: 'cbt_reframe',
-        reasoning: 'Fast local CBT match',
-      );
-    }
-
-    await _promptService.ensureLoaded();
-
-    final recentHistory = _messages.length > 6
-        ? _messages
-              .sublist(_messages.length - 6)
-              .map((m) => '${m.isUser ? "User" : "Mochi"}: ${m.text}')
-              .toList()
-        : _messages
-              .map((m) => '${m.isUser ? "User" : "Mochi"}: ${m.text}')
-              .toList();
-
-    final intentPrompt = _promptService.buildIntentAnalysisPrompt(
-      userPrompt,
-      recentHistory,
-    );
-
-    final payload = {
-      "contents": [
-        {
-          "role": "user",
-          "parts": [
-            {"text": intentPrompt},
-          ],
-        },
-      ],
-      "generationConfig": {
-        "temperature": 0.1,
-        "maxOutputTokens": 120,
-        "responseMimeType": "application/json",
-      },
-    };
-
-    try {
-      final response = await _postGeminiWithFailover(
-        payload,
-        timeout: const Duration(milliseconds: 1500),
-      );
-
-      if (response != null && response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        final String? textResponse =
-            data['candidates']?[0]?['content']?['parts']?[0]?['text'];
-        if (textResponse != null && textResponse.trim().isNotEmpty) {
-          final cleanJson = textResponse.trim();
-          final parsedJson = jsonDecode(cleanJson) as Map<String, dynamic>;
-          return MochiIntentAnalysis.fromJson(parsedJson);
-        }
-      }
-    } catch (e) {
-      debugPrint('Step 1 Gemini intent analysis note: $e');
-    }
-
-    return MochiIntentAnalysis.fallback(userPrompt);
-  }
-
   Future<String> _fetchGeminiResponse(
     String userPrompt, {
     MochiIntentAnalysis? intentAnalysis,
@@ -1581,7 +1531,7 @@ class AiWellnessBotScreenState extends State<MochiBotScreen>
       final rawName = UserPreferencesStore.getUserName().trim();
       final firstName = rawName.isNotEmpty ? rawName.split(' ').first : 'friend';
       systemInstruction =
-          "You are Mochi, $firstName's warm, witty, relatable best-friend AI companion. Reply in 1-2 short, casual sentences using natural friendly phrasing. No corporate filler.";
+          "You are Mochi, $firstName's warm, witty, relatable best-friend AI companion. Reply in 1-2 short, casual sentences using natural friendly phrasing. No corporate filler. You also have a Live Voice Call feature right here—$firstName can tap the phone/call icon at the top-right anytime to talk to you live.";
       final recent = _messages.length > 1
           ? _messages.sublist(0, _messages.length - 1)
           : <_ChatMessage>[];
@@ -1627,7 +1577,7 @@ class AiWellnessBotScreenState extends State<MochiBotScreen>
       );
 
       systemInstruction =
-          "$baseSystemInstruction\n\nCRITICAL CONCISENESS & ANTI-BOT RULE: Be direct, genuine, and concise (1-2 short paragraphs max). DO NOT use repetitive filler phrases like 'Mochi is listening', 'I'm right here with you', 'I hear where you're coming from', or forced AI validation preambles. Speak naturally like a real human friend.";
+          "$baseSystemInstruction\n\nLIVE VOICE CALL AWARENESS: You also have a Live Voice Call feature right in this chat—the user can tap the phone/call icon at the top-right anytime to talk to you live by voice.\n\nCRITICAL CONCISENESS & ANTI-BOT RULE: Be direct, genuine, and concise (1-2 short paragraphs max). DO NOT use repetitive filler phrases like 'Mochi is listening', 'I'm right here with you', 'I hear where you're coming from', or forced AI validation preambles. Speak naturally like a real human friend.";
 
       // Build multi-turn chat history (up to 30 items for full intra-convo memory context)
       final allPriorMessages = _messages.length > 1
@@ -2506,8 +2456,28 @@ class AiWellnessBotScreenState extends State<MochiBotScreen>
     );
   }
 
-  void _openMochiVoiceCall() {
-    Navigator.push(
+  Future<void> _openMochiVoiceCall() async {
+    final startMsg = '📞 Started a voice call with Mochi';
+    setState(() {
+      _messages.add(
+        _ChatMessage(
+          text: startMsg,
+          isUser: true,
+          time: _formatCurrentTime(),
+          actionType: 'voice_call_log',
+        ),
+      );
+    });
+    _scrollToBottom();
+    _saveMessages();
+    SupabaseService.instance.saveMochiChatMessage(
+      message: startMsg,
+      isUser: true,
+      actionType: 'voice_call_log',
+      sessionId: _currentSessionId,
+    );
+
+    final result = await Navigator.push<Map<String, dynamic>>(
       context,
       MaterialPageRoute(
         builder: (_) => MochiVoiceCallScreen(
@@ -2517,6 +2487,52 @@ class AiWellnessBotScreenState extends State<MochiBotScreen>
           clockInTime: _clockInTime,
         ),
       ),
+    );
+
+    if (!mounted) return;
+    final int secs = (result?['duration'] as int?) ?? 0;
+    final List<dynamic> turns = (result?['turns'] as List<dynamic>?) ?? const [];
+
+    final String formatted = secs >= 60
+        ? '${secs ~/ 60}m ${secs % 60}s'
+        : '${secs}s';
+    final endMsg = secs > 0
+        ? '📞 Voice call with Mochi ended • Duration: $formatted'
+        : '📞 Voice call with Mochi ended';
+
+    setState(() {
+      for (final t in turns) {
+        if (t is Map) {
+          final txt = (t['text'] ?? '').toString().trim();
+          final isU = t['isUser'] == true;
+          if (txt.isNotEmpty) {
+            _messages.add(
+              _ChatMessage(
+                text: txt,
+                isUser: isU,
+                time: _formatCurrentTime(),
+                actionType: 'voice_call',
+              ),
+            );
+          }
+        }
+      }
+      _messages.add(
+        _ChatMessage(
+          text: endMsg,
+          isUser: false,
+          time: _formatCurrentTime(),
+          actionType: 'voice_call_log',
+        ),
+      );
+    });
+    _scrollToBottom();
+    _saveMessages();
+    SupabaseService.instance.saveMochiChatMessage(
+      message: endMsg,
+      isUser: false,
+      actionType: 'voice_call_log',
+      sessionId: _currentSessionId,
     );
   }
 

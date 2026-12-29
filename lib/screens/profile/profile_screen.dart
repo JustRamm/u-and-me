@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'settings_screen.dart';
@@ -221,11 +222,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   Widget _buildAvatarWidget(String avatarUrl, String userName) {
     if (avatarUrl.startsWith('http')) {
-      return Image.network(
-        avatarUrl,
+      return CachedNetworkImage(
+        imageUrl: avatarUrl,
         fit: BoxFit.cover,
-        errorBuilder: (context, error, stackTrace) =>
-            _buildInitialsAvatar(userName),
+        placeholder: (context, url) => _buildInitialsAvatar(userName),
+        errorWidget: (context, url, error) => _buildInitialsAvatar(userName),
       );
     } else if (avatarUrl.isNotEmpty && File(avatarUrl).existsSync()) {
       return Image.file(

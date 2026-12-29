@@ -54,7 +54,7 @@ class _TeamWellbeingScreenState extends State<TeamWellbeingScreen> {
       List<dynamic> nglRows = [];
       try {
         nglRows = await client
-            .from('ngl_notes')
+            .from('ngl_jar_messages')
             .select('created_at')
             .order('created_at', ascending: false);
       } catch (_) {}
@@ -62,20 +62,25 @@ class _TeamWellbeingScreenState extends State<TeamWellbeingScreen> {
       final sessionsMap =
           await SupabaseService.instance.getCompanyWorkSessionsByUser(userIds);
 
-      // 1. Morale & Burnout from real mood logs (score 1..10)
+      // 1. Morale & Burnout using Exponential Moving Average (EMA, alpha=0.35)
       if (moodRows.isNotEmpty) {
-        double sumScore = 0;
-        for (final r in moodRows) {
-          sumScore += ((r['score'] as num?)?.toDouble() ?? 5.0);
+        final sortedMoods = List<Map<String, dynamic>>.from(moodRows)
+          ..sort((a, b) => (a['created_at']?.toString() ?? '')
+              .compareTo(b['created_at']?.toString() ?? ''));
+        const double alpha = 0.35;
+        double emaScore =
+            ((sortedMoods.first['score'] as num?)?.toDouble() ?? 5.0);
+        for (int i = 1; i < sortedMoods.length; i++) {
+          final s = ((sortedMoods[i]['score'] as num?)?.toDouble() ?? 5.0);
+          emaScore = alpha * s + (1.0 - alpha) * emaScore;
         }
-        final avgScore = sumScore / moodRows.length;
-        final moralePct = ((avgScore / 10.0) * 100).round().clamp(0, 100);
+        final moralePct = ((emaScore / 10.0) * 100).round().clamp(0, 100);
         _moraleLabel = '$moralePct%';
-        _moraleSub = 'From ${moodRows.length} mood logs (7d)';
-        if (avgScore >= 7.0) {
+        _moraleSub = 'EMA across ${moodRows.length} mood logs (7d)';
+        if (emaScore >= 7.0) {
           _burnoutLabel = 'Low';
           _burnoutSub = 'Healthy team pace';
-        } else if (avgScore >= 4.5) {
+        } else if (emaScore >= 4.5) {
           _burnoutLabel = 'Moderate';
           _burnoutSub = 'Monitor workload';
         } else {
