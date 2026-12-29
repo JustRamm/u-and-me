@@ -1264,6 +1264,43 @@ class SupabaseService {
     }
   }
 
+  /// Fetches the user's most recent messages across ALL past Mochi chat & voice
+  /// sessions so Mochi can accurately recall earlier conversations without hallucinating.
+  Future<String> getMochiRecentCrossSessionTranscript({
+    int limit = 25,
+    String firstName = 'User',
+  }) async {
+    await init();
+    final user = currentUser;
+    final String uid = user?.id ?? UserPreferencesStore.getUserId();
+    if (uid.isEmpty) return '';
+
+    try {
+      final res = await client
+          .from('mochi_chat_messages')
+          .select('session_id, message, is_user, created_at')
+          .eq('user_id', uid)
+          .order('created_at', ascending: false)
+          .limit(limit)
+          .timeout(const Duration(seconds: 4));
+
+      final rows = List<Map<String, dynamic>>.from(res).reversed.toList();
+      if (rows.isEmpty) return '';
+
+      return rows
+          .where((r) => (r['message']?.toString().trim() ?? '').isNotEmpty)
+          .map((r) {
+            final isUser = r['is_user'] == true;
+            final text = (r['message'] ?? '').toString().trim();
+            return '${isUser ? firstName : 'Mochi'}: $text';
+          })
+          .join(' | ');
+    } catch (e) {
+      debugPrint('[Mochi] getMochiRecentCrossSessionTranscript error: $e');
+      return '';
+    }
+  }
+
   // Mochi - Save User Insights across conversations (traits, hobbies, likes, dislikes, behavior)
   Future<void> saveMochiUserInsights({
     required String characterTraits,

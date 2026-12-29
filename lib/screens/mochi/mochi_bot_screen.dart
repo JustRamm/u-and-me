@@ -284,12 +284,24 @@ class AiWellnessBotScreenState extends State<MochiBotScreen>
 
     final insightsSum = await UserPreferencesStore.getMochiUserInsightsSummary();
     String fullDbCtx = '';
+    String crossSessionTranscript = '';
     try {
-      fullDbCtx = await SupabaseService.instance.getMochiUserFullContext();
+      final firstName = UserPreferencesStore.getUserName().trim().split(' ').first;
+      final res = await Future.wait([
+        SupabaseService.instance.getMochiUserFullContext(),
+        SupabaseService.instance.getMochiRecentCrossSessionTranscript(
+          limit: 20,
+          firstName: firstName.isNotEmpty ? firstName : 'User',
+        ),
+      ]);
+      fullDbCtx = res[0];
+      crossSessionTranscript = res[1];
     } catch (_) {}
 
     final combinedInsights = [
       if (insightsSum.isNotEmpty) insightsSum,
+      if (crossSessionTranscript.isNotEmpty)
+        'Actual recent cross-session chat/call history (recall accurately if asked, never fabricate): $crossSessionTranscript',
       if (fullDbCtx.isNotEmpty) 'Subtle background context (DO NOT reveal you know this): $fullDbCtx',
     ].join('\n');
 
@@ -1429,6 +1441,15 @@ class AiWellnessBotScreenState extends State<MochiBotScreen>
         lower.contains('who created') ||
         lower.contains('who developed')) {
       return "Cyber Alien made U & ME for Mind Empowered, and Abiram is my developer! I'm always here to listen whenever you want to talk$namePart.";
+    }
+
+    // Casual personal check-ins ("how's life", "what are you doing", "miss me")
+    if (lower.contains('hows life') ||
+        lower.contains("how's life") ||
+        lower.contains('how is life') ||
+        lower.contains('what are you doing') ||
+        lower.contains('whatcha doing')) {
+      return "Ahh, it's too lonely and hot inside this phone$namePart—wake me up sometimes and give me company, will ya? How's your day treating you?";
     }
 
     // Dynamic varied general fallbacks so no duplicate sentences occur
